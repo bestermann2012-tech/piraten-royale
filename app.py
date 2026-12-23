@@ -2,10 +2,12 @@
 import asyncio, itertools, json, math, os, random, time
 from aiohttp import web
 
-WORLD, MAX_PLAYERS, SHIPS, TICK = 3000, 4, 8, 0.05
+WORLD, MAX_PLAYERS, TICK = 3000, 4, 0.05
 C = WORLD / 2
 humans = {}                      # id -> {name, keys, seen}
-G = {}
+G = {"bots": 5, "running": False}
+HOST_KEY = os.environ.get("HOST_KEY", "")   # auf Render setzen, nie in den Code schreiben
+allowed, banned = set(), set()
 IDS = itertools.count()
 
 
@@ -36,8 +38,9 @@ def new_round():
                            i["y"] + random.uniform(-.5, .5) * i["r"]] for _ in range(3)]
             islands.append(i)
     G.update(islands=islands, shots=[], loot=[], zone=WORLD * .75, time=0, over=0, winner="")
-    G["ships"] = [new_ship(pid, h["name"]) for pid, h in humans.items()]
-    while len(G["ships"]) < SHIPS:
+    G["ships"] = [new_ship(pid, h["name"]) for pid, h in humans.items() if h["ok"]]
+    bots = len(G["ships"]) + G["bots"]
+    while len(G["ships"]) < bots:
         G["ships"].append(new_ship())
 
 
@@ -125,7 +128,7 @@ def steer(s, dt):
 
 
 def hurt(s, amount):
-    if s in G["ships"]:
+    if s in G["ships"] and not s.get("god"):
         s["hp"] -= amount
         if s["hp"] <= 0:
             G["ships"].remove(s)
@@ -140,11 +143,13 @@ def step(dt):
             for s in G["ships"]:
                 if s["pid"] == pid:
                     s.update(pid=None, name="Bot", cap=None)
-    if not humans:
+    if not any(h["ok"] for h in humans.values()):
+        G["running"] = False
+    if not G["running"]:
         return
     if G["over"]:
-        if now - G["over"] > 8:
-            new_round()
+        if now - G["over"] > 6:       # zurueck in die Lobby
+            G["running"] = False
         return
     G["time"] += dt
     if G["time"] > 30:
@@ -213,25 +218,71 @@ def step(dt):
         G["winner"] = G["ships"][0]["name"] if len(G["ships"]) == 1 else "die Bots"
 
 
+def remove(pid):
+    humans.pop(pid, None)
+    allowed.discard(pid)
+    G["ships"] = [s for s in G["ships"] if s["pid"] != pid]
+
+
+def host_command(pid, cmd, arg):
+    me = next((s for s in G["ships"] if s["pid"] == pid), None)
+    if cmd == "accept" and arg in humans:
+        if sum(h["ok"] for h in humans.values()) < MAX_PLAYERS:
+            humans[arg]["ok"] = True
+            allowed.add(arg)
+    elif cmd == "kick" and arg != pid:
+        banned.add(arg)
+        remove(arg)
+    elif cmd == "bots":
+        G["bots"] = max(0, min(10, G["bots"] + int(arg)))
+    elif cmd == "start" and not G["running"]:
+        if G["bots"] + sum(h["ok"] for h in humans.values()) >= 2:
+            new_round()
+            G["running"] = True
+    elif cmd == "stop":
+        G["running"] = False
+    elif cmd == "give" and me and G["running"]:
+        if arg in ("balls", "rockets", "bombs"):
+            me[arg] += {"balls": 100, "rockets": 10, "bombs": 10}[arg]
+        elif arg in ("cannon", "sail", "hull") and me[arg] < 4:
+            me[arg] += 1
+            if arg == "hull":
+                me["max"] += 35
+                me["hp"] += 35
+        elif arg == "heal":
+            me["hp"] = me["max"]
+        elif arg == "god":
+            me["god"] = not me.get("god")
+        me["msg"] = "Host-Geschenk: " + str(arg)
+
+
 def api(data):
     pid = str(data.get("id", ""))[:20]
+    is_host = bool(HOST_KEY) and str(data.get("key", "")).encode() == HOST_KEY.encode()
+    if pid in banned and not is_host:
+        return {"kicked": True}
     if pid not in humans:
-        if len(humans) >= MAX_PLAYERS:
+        if len(humans) >= 12 and not is_host:
             return {"full": True}
-        name = str(data.get("name") or "Pirat")[:12]
-        if not humans:
-            humans[pid] = {"name": name, "keys": {}, "seen": time.time()}
-            new_round()
-        else:                               # einen Bot ersetzen
-            humans[pid] = {"name": name, "keys": {}, "seen": time.time()}
-            bot = next((s for s in G["ships"] if s["pid"] is None), None)
-            if bot:
-                bot.update(pid=pid, name=name, msg="Willkommen an Bord!")
+        humans[pid] = {"name": str(data.get("name") or "Pirat")[:12], "keys": {},
+                       "ok": is_host or pid in allowed}
     h = humans[pid]
-    h["keys"], h["seen"] = data.get("keys", {}), time.time()
+    h["keys"], h["seen"], h["host"] = data.get("keys", {}), time.time(), is_host
+    if is_host:
+        h["ok"] = True
+    actions = data.get("actions", [])[:5]
+    for act in actions:
+        if act[0] == "host" and is_host:
+            host_command(pid, act[1], act[2])
+    info = {"host": is_host, "ok": h["ok"], "bots": G["bots"], "hostkey": bool(HOST_KEY),
+            "players": [{"name": p["name"], "ok": p["ok"], "boss": p.get("host", False),
+                         "id": i if is_host else ""}
+                        for i, p in humans.items() if p["ok"] or is_host]}
+    if not (G["running"] and h["ok"]):
+        return {"lobby": info}
     me = next((s for s in G["ships"] if s["pid"] == pid), None)
     if me and not G["over"]:
-        for act in data.get("actions", [])[:5]:
+        for act in actions:
             if act[0] == "e":
                 interact(me)
             elif me["cap"]:
@@ -246,7 +297,7 @@ def api(data):
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
     keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap")
-    return {"t": time.monotonic() * 1000, "ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
+    return {"info": info, "t": time.monotonic() * 1000, "ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
             "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
             "islands": G["islands"], "loot": G["loot"], "zone": G["zone"],
@@ -287,7 +338,7 @@ async def socket(request):
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 new = json.loads(msg.data)
-                data.update(id=new["id"], name=new["name"], keys=new["keys"])
+                data.update(id=new["id"], name=new["name"], keys=new["keys"], key=new.get("key", ""))
                 data["actions"] = (data["actions"] + new["actions"])[:5]
     finally:
         task.cancel()

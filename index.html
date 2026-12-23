@@ -1,13 +1,49 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Piraten Battle Royale</title>
-<style>body{margin:0;background:#123;display:flex;justify-content:center}canvas{width:100%;max-height:100vh;object-fit:contain;touch-action:none}</style></head>
-<body><canvas width="1280" height="720"></canvas><script>
+<style>body{margin:0;background:#123;display:flex;justify-content:center}canvas{width:100%;max-height:100vh;object-fit:contain;touch-action:none}
+.box{position:fixed;background:#1d2b3cf2;color:#fff;font:17px sans-serif;border:2px solid #f0be32;border-radius:12px;padding:16px;max-height:80vh;overflow:auto}
+#menu,#panel.mid{left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,85vw)}#panel{right:10px;top:70px}
+button,input{font:17px sans-serif;margin:4px;padding:8px 12px;border-radius:8px;border:0}button{background:#f0be32}
+#gear{position:fixed;right:10px;bottom:10px;display:none}[hidden]{display:none}</style></head>
+<body><canvas width="1280" height="720"></canvas>
+<div id="menu" class="box"><h2>Piraten Battle Royale</h2>
+<input id="nm" placeholder="Dein Piratenname" maxlength="12">
+<p><b>WASD</b> fahren/laufen<br><b>Tippen/Klick</b> Kanone<br><b>R</b> Rakete<br><b>Leertaste</b> Bombe<br>
+<b>E</b> an Insel aussteigen, Kiste öffnen, einsteigen</p>
+<details><summary>Ich bin der Host</summary><input id="pw" type="password" placeholder="Host-Passwort"></details>
+<button id="join">Beitreten</button></div>
+<div id="panel" class="box" hidden></div><button id="gear">Host-Menü</button><script>
 const cv=document.querySelector("canvas"),g=cv.getContext("2d");
-const id=Math.random().toString(36).slice(2),name=prompt("Dein Piratenname?")||"Pirat";
+let id=Math.random().toString(36).slice(2),name="",key="",info=null,lobby=false,open=false,shown="";
+try{id=localStorage.id=localStorage.id||id}catch(e){}
+const $=i=>document.getElementById(i);
+$("join").onclick=()=>{name=$("nm").value.trim()||"Pirat";key=$("pw").value;$("menu").hidden=true;$("join").blur();status="Verbinde...";net()};
+$("gear").onclick=()=>{open=!open;$("gear").blur();ui()};
+function cmd(c,a){actions.push(["host",c,a]);send()}
+function el(tag,text,parent,fn){const e=document.createElement(tag);e.textContent=text;parent.append(e);
+ if(fn)e.onclick=()=>{e.blur();fn()};return e}
+function ui(){const p=$("panel"),host=info&&info.host;
+ $("gear").style.display=host&&!lobby?"block":"none";
+ const sig=JSON.stringify([info,lobby,open]);if(sig===shown)return;shown=sig;
+ p.hidden=!info||(!lobby&&!(host&&open));p.className="box"+(lobby?" mid":"");p.replaceChildren();if(p.hidden)return;
+ el("h3",lobby?"Lobby":"Host-Menü",p);
+ if(!info.ok)el("p","Warte, bis der Host dich reinlässt...",p);
+ else if(lobby&&!host)el("p","Warte auf den Rundenstart...",p);
+ if(lobby&&!host&&!info.hostkey)el("p","Achtung: HOST_KEY fehlt auf dem Server.",p);
+ for(const q of info.players){const row=el("div",q.name+(q.boss?" (Host)":q.ok?"":" (wartet)"),p);
+  if(host&&!q.boss){if(!q.ok)el("button","Reinlassen",row,()=>cmd("accept",q.id));
+   el("button",q.ok?"Kicken":"Ablehnen",row,()=>cmd("kick",q.id))}}
+ if(!host)return;
+ const b=el("div","Bots: "+info.bots,p);el("button","−",b,()=>cmd("bots",-1));el("button","+",b,()=>cmd("bots",1));
+ if(lobby){el("button","Runde starten",p,()=>cmd("start",0));return}
+ el("h4","Mir geben",p);
+ for(const[k,t]of[["balls","+100 Kugeln"],["rockets","+10 Raketen"],["bombs","+10 Bomben"],["cannon","Kanonen +1"],
+  ["sail","Segel +1"],["hull","Rumpf +1"],["heal","Reparieren"],["god","Unverwundbar an/aus"]])el("button",t,p,()=>cmd("give",k));
+ el("button","Runde beenden",p,()=>cmd("stop",0))}
 const keys={},buf=[];let isl=[],off=Infinity,count=0,rate=0,send=()=>{},own=null,last=performance.now();
-setInterval(()=>{rate=count;count=0},1000);let actions=[],S=null,cam={x:0,y:0},status="Verbinde...";
-addEventListener("keydown",e=>{const k=e.key.toLowerCase();keys[k]=1;
+setInterval(()=>{rate=count;count=0},1000);let actions=[],S=null,cam={x:0,y:0},status="";
+addEventListener("keydown",e=>{if(e.target.tagName==="INPUT")return;const k=e.key.toLowerCase();keys[k]=1;
  if(e.repeat)return;setTimeout(send,0);if(k==="e")actions.push(["e"]);if(k==="r")actions.push(["rocket"]);
  if(k===" "){actions.push(["bomb"]);e.preventDefault()}});
 addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=0;send()});
@@ -16,11 +52,14 @@ cv.addEventListener("pointerdown",e=>{const r=cv.getBoundingClientRect(),
  y=(e.clientY-r.top-(r.height-720*f)/2)/f;actions.push(["ball",x+cam.x,y+cam.y]);send()});
 function net(){
  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
- send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,keys,actions:actions.splice(0)}))};
+ send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,key,keys,actions:actions.splice(0)}))};
  let timer;ws.onopen=()=>{send();timer=setInterval(send,66)};
- ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.full){status="Server voll (max. 4)"}else{if(d.islands)isl=d.islands;d.islands=isl;count++;
+ let gone=false;
+ ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.kicked){gone=true;info=null;buf.length=0;status="Du wurdest vom Host entfernt.";ws.close();ui()}
+  else if(d.full){status="Server voll"}
+  else if(d.lobby){info=d.lobby;lobby=true;open=false;buf.length=0;off=Infinity;own=null;status="";ui()}else{info=d.info;lobby=false;ui();if(d.islands)isl=d.islands;d.islands=isl;count++;
   off=Math.min(off+1,performance.now()-d.t);buf.push(d);if(buf.length>20)buf.shift();status=""}};
- ws.onclose=()=>{clearInterval(timer);buf.length=0;off=Infinity;status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
+ ws.onclose=()=>{clearInterval(timer);buf.length=0;off=Infinity;if(gone)return;status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
 // Zeigt die Welt 130 ms verzoegert und gleitet zwischen zwei Server-Staenden
 function smooth(){if(!buf.length)return null;const t=performance.now()-off-80;
  let n=buf.findIndex(d=>d.t>t);if(n<0)return buf[buf.length-1];if(n===0)return buf[0];
@@ -56,7 +95,7 @@ function draw(){requestAnimationFrame(draw);S=smooth();const now=performance.now
  if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap}:s)};g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
  if(!S){text(status,500,360);return}
  const me=S.ships.find(s=>s.me);
- if(me){const f=me.cap||me;cam.x=f.x-640;cam.y=f.y-360}
+ const view=me||S.ships[0];if(view){const f=view.cap||view;cam.x=f.x-640;cam.y=f.y-360}
  for(const i of S.islands){circle(i.x,i.y,i.r,"#e1c88c");circle(i.x,i.y,i.r*.65,"#468c46");
   for(const b of i.boxes){g.fillStyle="#f0be32";g.fillRect(b[0]-cam.x-13,b[1]-cam.y-10,26,20)}}
  for(const l of S.loot)circle(l[0],l[1],14,"#f0be32",5);
@@ -68,13 +107,14 @@ function draw(){requestAnimationFrame(draw);S=smooth();const now=performance.now
   text(s.name,x-22,y-44,14);
   if(s.cap){circle(s.cap.x,s.cap.y,10,"#d23c32");circle(s.cap.x,s.cap.y-9,7,"#f0c8a0")}});
  circle(1500,1500,S.zone,"#d23c32",6);
- if(me){const m=S.me;text(`HP ${Math.ceil(me.hp)}/${me.max}   Schiffe: ${S.ships.length}`,15,30);
-  text(`Kugeln ${m.balls}  Raketen ${m.rockets}  Bomben ${m.bombs}`,15,58);
-  text(`Kanonen ${m.cannon}  Segel ${m.sail}  Rumpf ${m.hull}`,15,86,22,"#f0be32");
-  text(m.msg,460,670,24,"#f0be32")}else text("Versenkt! Du schaust bis zur nächsten Runde zu.",370,60,24);
- text("WASD | Klick Kanone | R Rakete | Leertaste Bombe | E Insel/Kiste/Schiff",15,705,18);
+ if(me){const m=S.me;text(`HP ${Math.ceil(me.hp)}/${me.max}   Schiffe: ${S.ships.length}`,15,62);
+  text(`Kugeln ${m.balls}  Raketen ${m.rockets}  Bomben ${m.bombs}`,15,90);
+  text(`Kanonen ${m.cannon}  Segel ${m.sail}  Rumpf ${m.hull}`,15,118,22,"#f0be32");
+  text(m.msg,460,670,24,"#f0be32")}else text("Du schaust bis zur nächsten Runde zu.",420,70,24);
+ g.fillStyle="#000a";g.fillRect(0,0,1280,36);
+ text("WASD fahren/laufen  |  Tippen Kanone  |  R Rakete  |  Leertaste Bombe  |  E Insel/Kiste/Schiff",15,25,20);
  if(S.over)text("Runde vorbei! Sieger: "+S.winner,380,330,36,"#f0be32");
  text(rate+" Updates/s",1100,705,18);
  if(status)text(status,500,130)}
-net();draw();
+draw();
 </script></body></html>
