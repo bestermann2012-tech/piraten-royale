@@ -1,1 +1,1 @@
-# keine Zusatzpakete noetig
+aiohttp==3.13.2

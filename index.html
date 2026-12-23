@@ -13,11 +13,12 @@ addEventListener("keyup",e=>keys[e.key.toLowerCase()]=0);
 cv.addEventListener("pointerdown",e=>{const r=cv.getBoundingClientRect(),
  f=Math.min(r.width/1280,r.height/720),x=(e.clientX-r.left-(r.width-1280*f)/2)/f,
  y=(e.clientY-r.top-(r.height-720*f)/2)/f;actions.push(["ball",x+cam.x,y+cam.y])});
-async function net(){const t=Date.now();
- try{const res=await fetch("/api",{method:"POST",body:JSON.stringify({id,name,keys,actions:actions.splice(0)})});
-  const d=await res.json();if(d.full){status="Server voll (max. 4)"}else{S=d;status=""}}
- catch(e){status="Keine Verbindung..."}
- setTimeout(net,Math.max(0,70-(Date.now()-t)))}
+function net(){
+ const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
+ const send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,keys,actions:actions.splice(0)}))};
+ let timer;ws.onopen=()=>{send();timer=setInterval(send,66)};
+ ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.full){status="Server voll (max. 4)"}else{S=d;status=""}};
+ ws.onclose=()=>{clearInterval(timer);status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
 function circle(x,y,r,c,line){g.beginPath();g.arc(x-cam.x,y-cam.y,r,0,7);
  if(line){g.strokeStyle=c;g.lineWidth=line;g.stroke()}else{g.fillStyle=c;g.fill()}}
 function text(t,x,y,size=22,c="#fff"){g.font="bold "+size+"px sans-serif";g.fillStyle=c;g.fillText(t,x,y)}

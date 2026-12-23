@@ -1,10 +1,9 @@
-"""Piraten Battle Royale - Online-Server (nur Standardbibliothek)"""
-import json, math, os, random, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Piraten Battle Royale - Online-Server (aiohttp + WebSocket)"""
+import asyncio, json, math, os, random, time
+from aiohttp import web
 
 WORLD, MAX_PLAYERS, SHIPS, TICK = 3000, 4, 8, 0.05
 C = WORLD / 2
-lock = threading.Lock()
 humans = {}                      # id -> {name, keys, seen}
 G = {}
 
@@ -253,41 +252,60 @@ def api(data):
             "over": bool(G["over"]), "winner": G["winner"]}
 
 
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def send(self, body, kind):
-        self.send_response(200)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), "rb") as f:
-            self.send(f.read(), "text/html")
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        if length > 2000:
-            self.close_connection = True
-            return self.send(b"{}", "application/json")
-        data = json.loads(self.rfile.read(length))
-        with lock:
-            body = json.dumps(api(data)).encode()
-        self.send(body, "application/json")
-
-    def log_message(self, *args):
-        pass
+def small(o):                      # Kommazahlen runden spart Datenvolumen
+    if isinstance(o, float):
+        return round(o, 1)
+    if isinstance(o, dict):
+        return {k: small(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [small(v) for v in o]
+    return o
 
 
-def loop():
+async def socket(request):
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=2000)
+    await ws.prepare(request)
+    data = {"id": "", "name": "", "keys": {}, "actions": []}
+
+    async def sender():
+        while not ws.closed:
+            if data["id"]:
+                state = api(data)
+                data["actions"] = []
+                await ws.send_str(json.dumps(small(state), separators=(",", ":")))
+            await asyncio.sleep(.066)
+
+    task = asyncio.create_task(sender())
+    try:
+        async for msg in ws:
+            if msg.type == web.WSMsgType.TEXT:
+                new = json.loads(msg.data)
+                data.update(id=new["id"], name=new["name"], keys=new["keys"])
+                data["actions"] = (data["actions"] + new["actions"])[:5]
+    finally:
+        task.cancel()
+    return ws
+
+
+async def loop():
+    last = time.monotonic()
     while True:
-        time.sleep(TICK)
-        with lock:
-            step(TICK)
+        await asyncio.sleep(TICK)
+        now = time.monotonic()
+        step(min(now - last, .2))
+        last = now
+
+
+async def start(app):
+    app["loop"] = asyncio.create_task(loop())
+
+
+async def index(request):
+    return web.FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"))
 
 
 new_round()
-threading.Thread(target=loop, daemon=True).start()
-ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 8000))), Handler).serve_forever()
+app = web.Application()
+app.add_routes([web.get("/", index), web.get("/ws", socket)])
+app.on_startup.append(start)
+web.run_app(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
