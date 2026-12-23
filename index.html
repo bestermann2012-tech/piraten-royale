@@ -5,7 +5,8 @@
 <body><canvas width="1280" height="720"></canvas><script>
 const cv=document.querySelector("canvas"),g=cv.getContext("2d");
 const id=Math.random().toString(36).slice(2),name=prompt("Dein Piratenname?")||"Pirat";
-const keys={},pos={};let actions=[],S=null,cam={x:0,y:0},status="Verbinde...";
+const keys={},buf=[];let isl=[],off=Infinity,count=0,rate=0;
+setInterval(()=>{rate=count;count=0},1000);let actions=[],S=null,cam={x:0,y:0},status="Verbinde...";
 addEventListener("keydown",e=>{const k=e.key.toLowerCase();keys[k]=1;
  if(e.repeat)return;if(k==="e")actions.push(["e"]);if(k==="r")actions.push(["rocket"]);
  if(k===" "){actions.push(["bomb"]);e.preventDefault()}});
@@ -17,22 +18,32 @@ function net(){
  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
  const send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,keys,actions:actions.splice(0)}))};
  let timer;ws.onopen=()=>{send();timer=setInterval(send,66)};
- ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.full){status="Server voll (max. 4)"}else{S=d;status=""}};
- ws.onclose=()=>{clearInterval(timer);status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
+ ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.full){status="Server voll (max. 4)"}else{if(d.islands)isl=d.islands;d.islands=isl;count++;
+  off=Math.min(off+1,performance.now()-d.t);buf.push(d);if(buf.length>20)buf.shift();status=""}};
+ ws.onclose=()=>{clearInterval(timer);buf.length=0;off=Infinity;status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
+// Zeigt die Welt 130 ms verzoegert und gleitet zwischen zwei Server-Staenden
+function smooth(){if(!buf.length)return null;const t=performance.now()-off-130;
+ let n=buf.findIndex(d=>d.t>t);if(n<0)return buf[buf.length-1];if(n===0)return buf[0];
+ const a=buf[n-1],b=buf[n],f=(t-a.t)/(b.t-a.t),mix=(p,q)=>p+(q-p)*f;
+ const ships=new Map(a.ships.map(s=>[s.id,s])),shots=new Map(a.shots.map(s=>[s[0],s]));
+ return{...b,zone:mix(a.zone,b.zone),
+  ships:b.ships.map(s=>{const o=ships.get(s.id);if(!o)return s;
+   const turn=Math.atan2(Math.sin(s.a-o.a),Math.cos(s.a-o.a));
+   return{...s,x:mix(o.x,s.x),y:mix(o.y,s.y),a:o.a+turn*f,
+    cap:s.cap&&o.cap?{x:mix(o.cap.x,s.cap.x),y:mix(o.cap.y,s.cap.y)}:s.cap}}),
+  shots:b.shots.map(s=>{const o=shots.get(s[0]);return o?[s[0],s[1],mix(o[2],s[2]),mix(o[3],s[3])]:s})}}
 function circle(x,y,r,c,line){g.beginPath();g.arc(x-cam.x,y-cam.y,r,0,7);
  if(line){g.strokeStyle=c;g.lineWidth=line;g.stroke()}else{g.fillStyle=c;g.fill()}}
 function text(t,x,y,size=22,c="#fff"){g.font="bold "+size+"px sans-serif";g.fillStyle=c;g.fillText(t,x,y)}
-function draw(){requestAnimationFrame(draw);g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
+function draw(){requestAnimationFrame(draw);S=smooth();g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
  if(!S){text(status,500,360);return}
  const me=S.ships.find(s=>s.me);
- if(me){const f=me.cap||me;cam.x+=(f.x-640-cam.x)*.15;cam.y+=(f.y-360-cam.y)*.15}
+ if(me){const f=me.cap||me;cam.x=f.x-640;cam.y=f.y-360}
  for(const i of S.islands){circle(i.x,i.y,i.r,"#e1c88c");circle(i.x,i.y,i.r*.65,"#468c46");
   for(const b of i.boxes){g.fillStyle="#f0be32";g.fillRect(b[0]-cam.x-13,b[1]-cam.y-10,26,20)}}
  for(const l of S.loot)circle(l[0],l[1],14,"#f0be32",5);
- for(const[k,x,y]of S.shots)circle(x,y,k==="bomb"?11:6,k==="rocket"?"#f50":"#111");
- S.ships.forEach((s,n)=>{const p=pos[s.name+n]||(pos[s.name+n]={x:s.x,y:s.y});
-  if(Math.hypot(s.x-p.x,s.y-p.y)>100){p.x=s.x;p.y=s.y}p.x+=(s.x-p.x)*.3;p.y+=(s.y-p.y)*.3;
-  const x=p.x-cam.x,y=p.y-cam.y;g.save();g.translate(x,y);g.rotate(s.a);
+ for(const[,k,x,y]of S.shots)circle(x,y,k==="bomb"?11:6,k==="rocket"?"#f50":"#111");
+ S.ships.forEach(s=>{const x=s.x-cam.x,y=s.y-cam.y;g.save();g.translate(x,y);g.rotate(s.a);
   g.fillStyle=s.me?"#8c5a2d":"#8b3264";g.beginPath();g.moveTo(34,0);g.lineTo(14,-15);g.lineTo(-28,-13);
   g.lineTo(-28,13);g.lineTo(14,15);g.fill();g.fillStyle="#f5f5eb";g.fillRect(8,-18,6,36);g.fillRect(-14,-18,6,36);
   g.restore();g.fillStyle=s.me?"#5ad264":"#d23c32";g.fillRect(x-25,y-38,50*Math.max(0,s.hp/s.max),6);
@@ -45,6 +56,7 @@ function draw(){requestAnimationFrame(draw);g.fillStyle="#1c5c8c";g.fillRect(0,0
   text(m.msg,460,670,24,"#f0be32")}else text("Versenkt! Du schaust bis zur nächsten Runde zu.",370,60,24);
  text("WASD | Klick Kanone | R Rakete | Leertaste Bombe | E Insel/Kiste/Schiff",15,705,18);
  if(S.over)text("Runde vorbei! Sieger: "+S.winner,380,330,36,"#f0be32");
+ text(rate+" Updates/s",1100,705,18);
  if(status)text(status,500,130)}
 net();draw();
 </script></body></html>

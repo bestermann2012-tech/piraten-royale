@@ -1,11 +1,12 @@
 """Piraten Battle Royale - Online-Server (aiohttp + WebSocket)"""
-import asyncio, json, math, os, random, time
+import asyncio, itertools, json, math, os, random, time
 from aiohttp import web
 
 WORLD, MAX_PLAYERS, SHIPS, TICK = 3000, 4, 8, 0.05
 C = WORLD / 2
 humans = {}                      # id -> {name, keys, seen}
 G = {}
+IDS = itertools.count()
 
 
 def dist(a, b):
@@ -21,7 +22,7 @@ def new_ship(pid=None, name="Bot"):
         p = point()
         if all(dist(p, i) > i["r"] + 60 for i in G["islands"]):
             break
-    return dict(p, pid=pid, name=name, a=random.uniform(0, 6.28), v=0, hp=100, max=100,
+    return dict(p, id=next(IDS), pid=pid, name=name, a=random.uniform(0, 6.28), v=0, hp=100, max=100,
                 cannon=1, sail=1, hull=1, balls=40, rockets=2, bombs=2, cd=0,
                 cap=None, goal=point(), msg="Such dir eine Insel und loote!")
 
@@ -45,7 +46,7 @@ def fire(s, kind, tx, ty):
     if kind == "bomb":
         if s["bombs"] > 0:
             s["bombs"] -= 1
-            G["shots"].append(dict(k="bomb", x=s["x"] - math.cos(s["a"]) * 45,
+            G["shots"].append(dict(id=next(IDS), k="bomb", x=s["x"] - math.cos(s["a"]) * 45,
                                    y=s["y"] - math.sin(s["a"]) * 45, a=0, v=0,
                                    o=s, life=25, age=0, dmg=40))
         return
@@ -57,7 +58,7 @@ def fire(s, kind, tx, ty):
     n = s["cannon"] if kind == "ball" else 1
     for j in range(n):
         d = a + (j - (n - 1) / 2) * .12
-        G["shots"].append(dict(k=kind, x=s["x"] + math.cos(d) * 30, y=s["y"] + math.sin(d) * 30,
+        G["shots"].append(dict(id=next(IDS), k=kind, x=s["x"] + math.cos(d) * 30, y=s["y"] + math.sin(d) * 30,
                                a=d, v=520 if kind == "ball" else 340, o=s, age=0,
                                life=1.1 if kind == "ball" else 3, dmg=9 if kind == "ball" else 30))
 
@@ -244,10 +245,10 @@ def api(data):
                 if others:
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
-    keys = ("x", "y", "a", "hp", "max", "name", "cap")
-    return {"ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
+    keys = ("id", "x", "y", "a", "hp", "max", "name", "cap")
+    return {"t": time.monotonic() * 1000, "ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
-            "shots": [[b["k"], b["x"], b["y"]] for b in G["shots"]],
+            "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
             "islands": G["islands"], "loot": G["loot"], "zone": G["zone"],
             "over": bool(G["over"]), "winner": G["winner"]}
 
@@ -263,15 +264,21 @@ def small(o):                      # Kommazahlen runden spart Datenvolumen
 
 
 async def socket(request):
-    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=2000)
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=2000, compress=False)
     await ws.prepare(request)
     data = {"id": "", "name": "", "keys": {}, "actions": []}
 
     async def sender():
+        sent = None            # Inseln nur schicken, wenn sich etwas geaendert hat
         while not ws.closed:
             if data["id"]:
                 state = api(data)
                 data["actions"] = []
+                if "islands" in state:
+                    sig = [(i["x"], len(i["boxes"])) for i in state["islands"]]
+                    if sig == sent:
+                        del state["islands"]
+                    sent = sig
                 await ws.send_str(json.dumps(small(state), separators=(",", ":")))
             await asyncio.sleep(.066)
 
