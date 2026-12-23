@@ -5,24 +5,24 @@
 <body><canvas width="1280" height="720"></canvas><script>
 const cv=document.querySelector("canvas"),g=cv.getContext("2d");
 const id=Math.random().toString(36).slice(2),name=prompt("Dein Piratenname?")||"Pirat";
-const keys={},buf=[];let isl=[],off=Infinity,count=0,rate=0;
+const keys={},buf=[];let isl=[],off=Infinity,count=0,rate=0,send=()=>{},own=null,last=performance.now();
 setInterval(()=>{rate=count;count=0},1000);let actions=[],S=null,cam={x:0,y:0},status="Verbinde...";
 addEventListener("keydown",e=>{const k=e.key.toLowerCase();keys[k]=1;
- if(e.repeat)return;if(k==="e")actions.push(["e"]);if(k==="r")actions.push(["rocket"]);
+ if(e.repeat)return;setTimeout(send,0);if(k==="e")actions.push(["e"]);if(k==="r")actions.push(["rocket"]);
  if(k===" "){actions.push(["bomb"]);e.preventDefault()}});
-addEventListener("keyup",e=>keys[e.key.toLowerCase()]=0);
+addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=0;send()});
 cv.addEventListener("pointerdown",e=>{const r=cv.getBoundingClientRect(),
  f=Math.min(r.width/1280,r.height/720),x=(e.clientX-r.left-(r.width-1280*f)/2)/f,
- y=(e.clientY-r.top-(r.height-720*f)/2)/f;actions.push(["ball",x+cam.x,y+cam.y])});
+ y=(e.clientY-r.top-(r.height-720*f)/2)/f;actions.push(["ball",x+cam.x,y+cam.y]);send()});
 function net(){
  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
- const send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,keys,actions:actions.splice(0)}))};
+ send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,keys,actions:actions.splice(0)}))};
  let timer;ws.onopen=()=>{send();timer=setInterval(send,66)};
  ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.full){status="Server voll (max. 4)"}else{if(d.islands)isl=d.islands;d.islands=isl;count++;
   off=Math.min(off+1,performance.now()-d.t);buf.push(d);if(buf.length>20)buf.shift();status=""}};
  ws.onclose=()=>{clearInterval(timer);buf.length=0;off=Infinity;status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
 // Zeigt die Welt 130 ms verzoegert und gleitet zwischen zwei Server-Staenden
-function smooth(){if(!buf.length)return null;const t=performance.now()-off-130;
+function smooth(){if(!buf.length)return null;const t=performance.now()-off-80;
  let n=buf.findIndex(d=>d.t>t);if(n<0)return buf[buf.length-1];if(n===0)return buf[0];
  const a=buf[n-1],b=buf[n],f=(t-a.t)/(b.t-a.t),mix=(p,q)=>p+(q-p)*f;
  const ships=new Map(a.ships.map(s=>[s.id,s])),shots=new Map(a.shots.map(s=>[s[0],s]));
@@ -32,10 +32,28 @@ function smooth(){if(!buf.length)return null;const t=performance.now()-off-130;
    return{...s,x:mix(o.x,s.x),y:mix(o.y,s.y),a:o.a+turn*f,
     cap:s.cap&&o.cap?{x:mix(o.cap.x,s.cap.x),y:mix(o.cap.y,s.cap.y)}:s.cap}}),
   shots:b.shots.map(s=>{const o=shots.get(s[0]);return o?[s[0],s[1],mix(o[2],s[2]),mix(o[3],s[3])]:s})}}
+// Vorhersage: das eigene Schiff reagiert sofort, der Server korrigiert sanft
+function predict(dt){const d=buf[buf.length-1],s=d&&d.ships.find(s=>s.me);
+ if(!s||d.over){own=null;return}
+ if(!own||Math.hypot(s.x-own.x,s.y-own.y)>200||!s.cap!==!own.cap)own={x:s.x,y:s.y,a:s.a,v:s.v,cap:s.cap&&{...s.cap}};
+ const turn=(keys.d|0)-(keys.a|0),fwd=(keys.w|0)-(keys.s|0),k=Math.min(1,2*dt),lag=.2;
+ if(own.cap){const c=own.cap;c.x+=turn*140*dt;c.y-=fwd*140*dt;
+  if(!turn&&!fwd){c.x+=(s.cap.x-c.x)*k;c.y+=(s.cap.y-c.y)*k}
+  for(const i of isl){const r=Math.hypot(c.x-i.x,c.y-i.y);
+   if(r<i.r+20&&r>i.r-8){c.x=i.x+(c.x-i.x)/r*(i.r-8);c.y=i.y+(c.y-i.y)/r*(i.r-8)}}
+  own.x=s.x;own.y=s.y;own.a=s.a;own.v=0;return}
+ own.a+=turn*1.8*dt;own.v=Math.max(-50,Math.min(130+30*d.me.sail,own.v+fwd*120*dt))*(1-.3*dt);
+ own.x+=Math.cos(own.a)*own.v*dt;own.y+=Math.sin(own.a)*own.v*dt;
+ for(const i of isl){const r=Math.hypot(own.x-i.x,own.y-i.y);
+  if(r<i.r+25){own.x=i.x+(own.x-i.x)/r*(i.r+25);own.y=i.y+(own.y-i.y)/r*(i.r+25)}}
+ const da=s.a+turn*1.8*lag-own.a;own.a+=Math.atan2(Math.sin(da),Math.cos(da))*k;
+ own.x+=(s.x+Math.cos(s.a)*s.v*lag-own.x)*k;own.y+=(s.y+Math.sin(s.a)*s.v*lag-own.y)*k;
+ own.v+=(s.v-own.v)*k*.5}
 function circle(x,y,r,c,line){g.beginPath();g.arc(x-cam.x,y-cam.y,r,0,7);
  if(line){g.strokeStyle=c;g.lineWidth=line;g.stroke()}else{g.fillStyle=c;g.fill()}}
 function text(t,x,y,size=22,c="#fff"){g.font="bold "+size+"px sans-serif";g.fillStyle=c;g.fillText(t,x,y)}
-function draw(){requestAnimationFrame(draw);S=smooth();g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
+function draw(){requestAnimationFrame(draw);S=smooth();const now=performance.now();predict(Math.min((now-last)/1000,.1));last=now;
+ if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap}:s)};g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
  if(!S){text(status,500,360);return}
  const me=S.ships.find(s=>s.me);
  if(me){const f=me.cap||me;cam.x=f.x-640;cam.y=f.y-360}

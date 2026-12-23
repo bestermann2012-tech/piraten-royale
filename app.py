@@ -245,7 +245,7 @@ def api(data):
                 if others:
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
-    keys = ("id", "x", "y", "a", "hp", "max", "name", "cap")
+    keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap")
     return {"t": time.monotonic() * 1000, "ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
             "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
