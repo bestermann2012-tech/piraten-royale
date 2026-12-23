@@ -4,10 +4,8 @@ from aiohttp import web
 
 WORLD, MAX_PLAYERS, TICK = 3000, 4, 0.05
 C = WORLD / 2
-humans = {}                      # id -> {name, keys, seen}
-G = {"bots": 5, "running": False}
+G, humans, ROOMS = {}, {}, {}     # G/humans zeigen immer auf die gerade bearbeitete Lobby
 HOST_KEY = os.environ.get("HOST_KEY", "")   # auf Render setzen, nie in den Code schreiben
-allowed, banned = set(), set()
 IDS = itertools.count()
 
 
@@ -138,11 +136,11 @@ def hurt(s, amount):
 def step(dt):
     now = time.time()
     for pid, h in list(humans.items()):
-        if now - h["seen"] > 10:        # Verbindung weg: Bot uebernimmt
+        if now - h["seen"] > 30:        # Verbindung weg: Bot uebernimmt
             del humans[pid]
             for s in G["ships"]:
                 if s["pid"] == pid:
-                    s.update(pid=None, name="Bot", cap=None)
+                    s.update(pid=None, old=pid, name="Bot", cap=None)
     if not any(h["ok"] for h in humans.values()):
         G["running"] = False
     if not G["running"]:
@@ -218,30 +216,59 @@ def step(dt):
         G["winner"] = G["ships"][0]["name"] if len(G["ships"]) == 1 else "die Bots"
 
 
-def remove(pid):
-    humans.pop(pid, None)
-    allowed.discard(pid)
-    G["ships"] = [s for s in G["ships"] if s["pid"] != pid]
+def use(r):
+    global G, humans
+    G, humans = r["G"], r["humans"]
 
 
-def host_command(pid, cmd, arg):
-    me = next((s for s in G["ships"] if s["pid"] == pid), None)
-    if cmd == "accept" and arg in humans:
-        if sum(h["ok"] for h in humans.values()) < MAX_PLAYERS:
-            humans[arg]["ok"] = True
-            allowed.add(arg)
-    elif cmd == "kick" and arg != pid:
-        banned.add(arg)
-        remove(arg)
+def give_ship(pid):
+    """Jeder zugelassene Spieler bekommt sein eigenes Schiff, auch mitten in der Runde."""
+    if not G["running"] or G["over"] or any(s["pid"] == pid for s in G["ships"]):
+        return
+    old = next((s for s in G["ships"] if s.get("old") == pid), None)   # nach Verbindungsabbruch
+    if old:
+        old.update(pid=pid, name=humans[pid]["name"], old=None)
+    elif pid not in G["had"]:                                          # Versenkte bleiben draussen
+        G["ships"].append(new_ship(pid, humans[pid]["name"]))
+    G["had"].add(pid)
+
+
+def create_room(name, private):
+    rid = "%06x" % random.getrandbits(24)
+    ROOMS[rid] = {"id": rid, "name": str(name)[:20] or "Piratenlobby", "private": bool(private),
+                  "code": "".join(random.choices("ABCDEFGHJKMNPQRSTUVWXYZ23456789", k=5)),
+                  "G": {"bots": 5, "running": False, "islands": []}, "humans": {},
+                  "allowed": set(), "banned": set(), "denied": {}, "host_seen": time.time()}
+    return rid
+
+
+def command(r, pid, cmd, arg):
+    h = humans.get(arg) if isinstance(arg, str) else None
+    me = next((s for s in G["ships"] if s["pid"] == pid), None) if G["running"] else None
+    if cmd == "accept" and h:
+        if sum(p["ok"] for p in humans.values()) < MAX_PLAYERS:
+            h["ok"] = True
+            r["allowed"].add(arg)
+            give_ship(arg)
+    elif cmd in ("reject", "kick") and h and arg != pid:
+        if cmd == "reject":
+            r["denied"][h["dev"]] = time.time() + 120
+        else:
+            r["banned"].add(h["dev"])
+        del humans[arg]
+        r["allowed"].discard(arg)
+        if G["running"]:
+            G["ships"] = [s for s in G["ships"] if s["pid"] != arg]
     elif cmd == "bots":
         G["bots"] = max(0, min(10, G["bots"] + int(arg)))
     elif cmd == "start" and not G["running"]:
-        if G["bots"] + sum(h["ok"] for h in humans.values()) >= 2:
+        if G["bots"] + sum(p["ok"] for p in humans.values()) >= 2:
             new_round()
+            G["had"] = {s["pid"] for s in G["ships"] if s["pid"]}
             G["running"] = True
     elif cmd == "stop":
         G["running"] = False
-    elif cmd == "give" and me and G["running"]:
+    elif cmd == "give" and me:
         if arg in ("balls", "rockets", "bombs"):
             me[arg] += {"balls": 100, "rockets": 10, "bombs": 10}[arg]
         elif arg in ("cannon", "sail", "hull") and me[arg] < 4:
@@ -253,28 +280,66 @@ def host_command(pid, cmd, arg):
             me["hp"] = me["max"]
         elif arg == "god":
             me["god"] = not me.get("god")
-        me["msg"] = "Host-Geschenk: " + str(arg)
+
+
+def menu(is_host, msg="", reset=False):
+    rooms = []
+    for r in ROOMS.values():
+        if is_host or not r["private"]:
+            rooms.append({"id": r["id"], "name": r["name"], "private": r["private"],
+                          "n": sum(p["ok"] for p in r["humans"].values()), "running": r["G"]["running"]})
+    return {"menu": {"host": is_host, "hostkey": bool(HOST_KEY), "rooms": rooms, "msg": msg},
+            "reset": reset}
 
 
 def api(data):
-    pid = str(data.get("id", ""))[:20]
+    pid, dev = str(data.get("id", ""))[:20], str(data.get("dev", ""))[:20]
     is_host = bool(HOST_KEY) and str(data.get("key", "")).encode() == HOST_KEY.encode()
-    if pid in banned and not is_host:
-        return {"kicked": True}
+    actions = data.get("actions", [])[:5]
+    rid, code = data.get("room"), str(data.get("code", "")).strip().upper()
+    for act in actions:
+        if act[0] == "create" and is_host and len(ROOMS) < 3:
+            rid = data["room"] = create_room(act[1], act[2])
+    r = ROOMS.get(rid)
+    if code and not r:
+        r = next((x for x in ROOMS.values() if x["code"] == code), None)
+        if not r:
+            return menu(is_host, "Code nicht gefunden.", True)
+    if not r:
+        return menu(is_host, "Lobby wurde geschlossen." if rid else "", bool(rid))
+    use(r)
+    if any(a[0] == "leave" for a in actions):
+        h = humans.pop(pid, None)
+        if h and G["running"]:
+            G["ships"] = [s for s in G["ships"] if s["pid"] != pid]
+        r["allowed"].discard(pid)
+        return menu(is_host, "", True)
+    if not is_host:
+        wait = int(r["denied"].get(dev, 0) - time.time())
+        if wait > 0:
+            return menu(False, f"Abgelehnt. Neue Anfrage in {wait} Sekunden.", True)
+        if dev in r["banned"]:
+            return menu(False, "Du wurdest aus dieser Lobby entfernt.", True)
     if pid not in humans:
         if len(humans) >= 12 and not is_host:
-            return {"full": True}
-        humans[pid] = {"name": str(data.get("name") or "Pirat")[:12], "keys": {},
-                       "ok": is_host or pid in allowed}
+            return menu(False, "Lobby ist voll.", True)
+        humans[pid] = {"name": str(data.get("name") or "Pirat")[:12], "dev": dev, "keys": {},
+                       "ok": is_host or pid in r["allowed"]}
     h = humans[pid]
     h["keys"], h["seen"], h["host"] = data.get("keys", {}), time.time(), is_host
     if is_host:
         h["ok"] = True
-    actions = data.get("actions", [])[:5]
-    for act in actions:
-        if act[0] == "host" and is_host:
-            host_command(pid, act[1], act[2])
-    info = {"host": is_host, "ok": h["ok"], "bots": G["bots"], "hostkey": bool(HOST_KEY),
+        r["host_seen"] = time.time()
+        for act in actions:
+            if act[0] == "close":
+                del ROOMS[r["id"]]
+                return menu(True, "Lobby geschlossen.", True)
+            if act[0] == "host":
+                command(r, pid, act[1], act[2])
+    if h["ok"]:
+        give_ship(pid)
+    info = {"room": r["id"], "title": r["name"], "code": r["code"] if is_host else "",
+            "host": is_host, "ok": h["ok"], "bots": G["bots"],
             "players": [{"name": p["name"], "ok": p["ok"], "boss": p.get("host", False),
                          "id": i if is_host else ""}
                         for i, p in humans.items() if p["ok"] or is_host]}
@@ -297,7 +362,8 @@ def api(data):
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
     keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap")
-    return {"info": info, "t": time.monotonic() * 1000, "ships": [dict({k: s[k] for k in keys}, me=s is me) for s in G["ships"]],
+    return {"info": info, "t": time.monotonic() * 1000,
+            "ships": [dict({k: s[k] for k in keys}, me=s is me, bot=not s["pid"]) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
             "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
             "islands": G["islands"], "loot": G["loot"], "zone": G["zone"],
@@ -317,7 +383,7 @@ def small(o):                      # Kommazahlen runden spart Datenvolumen
 async def socket(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=2000, compress=False)
     await ws.prepare(request)
-    data = {"id": "", "name": "", "keys": {}, "actions": []}
+    data = {"id": "", "actions": []}
 
     async def sender():
         sent = None            # Inseln nur schicken, wenn sich etwas geaendert hat
@@ -326,22 +392,26 @@ async def socket(request):
                 state = api(data)
                 data["actions"] = []
                 if "islands" in state:
-                    sig = [(i["x"], len(i["boxes"])) for i in state["islands"]]
+                    sig = [(data.get("room"), i["x"], len(i["boxes"])) for i in state["islands"]]
                     if sig == sent:
                         del state["islands"]
                     sent = sig
                 await ws.send_str(json.dumps(small(state), separators=(",", ":")))
-            await asyncio.sleep(.066)
+            await asyncio.sleep(.066 if data["id"] and "ships" in locals().get("state", {}) else .25)
 
     task = asyncio.create_task(sender())
     try:
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 new = json.loads(msg.data)
-                data.update(id=new["id"], name=new["name"], keys=new["keys"], key=new.get("key", ""))
-                data["actions"] = (data["actions"] + new["actions"])[:5]
+                new = json.loads(msg.data)
+                new["actions"] = (data["actions"] + new["actions"])[:5]
+                data.update(new)
     finally:
         task.cancel()
+        r = ROOMS.get(data.get("room"))
+        if r and data["id"] in r["humans"]:
+            r["humans"][data["id"]]["keys"] = {}
     return ws
 
 
@@ -350,7 +420,11 @@ async def loop():
     while True:
         await asyncio.sleep(TICK)
         now = time.monotonic()
-        step(min(now - last, .2))
+        for r in list(ROOMS.values()):
+            use(r)
+            step(min(now - last, .2))
+            if time.time() - r["host_seen"] > 180:      # Host weg: Lobby schliessen
+                ROOMS.pop(r["id"], None)
         last = now
 
 
@@ -362,7 +436,6 @@ async def index(request):
     return web.FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"))
 
 
-new_round()
 app = web.Application()
 app.add_routes([web.get("/", index), web.get("/ws", socket)])
 app.on_startup.append(start)

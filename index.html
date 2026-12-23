@@ -1,48 +1,75 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Piraten Battle Royale</title>
-<style>body{margin:0;background:#123;display:flex;justify-content:center}canvas{width:100%;max-height:100vh;object-fit:contain;touch-action:none}
-.box{position:fixed;background:#1d2b3cf2;color:#fff;font:17px sans-serif;border:2px solid #f0be32;border-radius:12px;padding:16px;max-height:80vh;overflow:auto}
-#menu,#panel.mid{left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,85vw)}#panel{right:10px;top:70px}
-button,input{font:17px sans-serif;margin:4px;padding:8px 12px;border-radius:8px;border:0}button{background:#f0be32}
-#gear{position:fixed;right:10px;bottom:10px;display:none}[hidden]{display:none}</style></head>
-<body><canvas width="1280" height="720"></canvas>
-<div id="menu" class="box"><h2>Piraten Battle Royale</h2>
+<link href="https://fonts.googleapis.com/css2?family=Pirata+One&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;background:#071a2b;display:flex;justify-content:center;font:600 16px Nunito,sans-serif;color:#f7ecd0}
+canvas{width:100%;height:100vh;object-fit:contain;touch-action:none}[hidden]{display:none!important}
+.screen{position:fixed;inset:0;display:flex;overflow:auto;padding:16px;background:radial-gradient(circle at 50% 0,#2a7fa8,#0b2d4a 55%,#041221)}
+.card,#panel{background:linear-gradient(#3b2617,#22150d);border:3px solid #c9973f;border-radius:18px;box-shadow:0 0 0 5px #1a0f08,0 20px 50px #000a;padding:22px}
+.card{margin:auto;width:min(500px,100%)}h1,h2{font-family:"Pirata One",serif;color:#ffd36b;text-align:center;margin:0 0 14px;text-shadow:0 3px 0 #000}h1{font-size:46px}h2{font-size:32px}
+input{width:100%;padding:11px;margin:5px 0;border-radius:10px;border:2px solid #7a5a2c;background:#f7ecd0;font:inherit}input[type=checkbox]{width:auto}
+button{font:800 16px Nunito,sans-serif;padding:10px 16px;margin:4px;border:0;border-radius:10px;background:linear-gradient(#ffd86e,#d6972c);box-shadow:0 3px 0 #7a4f12;color:#2b1608}
+button.red{background:linear-gradient(#ff8a72,#c23a2b);color:#fff}.big{width:100%;font-size:20px;margin:10px 0 0}
+.row{display:flex;align-items:center;justify-content:space-between;background:#0004;border-radius:10px;padding:6px 6px 6px 12px;margin:6px 0}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:12px 0}kbd{background:#f7ecd0;color:#2b1608;border-radius:6px;padding:1px 8px;text-align:center;font-weight:800}
+#panel{position:fixed;right:10px;top:50px;width:290px;max-height:78vh;overflow:auto}#gear{position:fixed;right:10px;bottom:10px}
+</style></head><body><canvas width="1280" height="720"></canvas>
+<div id="menu" class="screen"><div class="card"><h1>☠ Piraten Royale</h1>
 <input id="nm" placeholder="Dein Piratenname" maxlength="12">
-<p><b>WASD</b> fahren/laufen<br><b>Tippen/Klick</b> Kanone<br><b>R</b> Rakete<br><b>Leertaste</b> Bombe<br>
-<b>E</b> an Insel aussteigen, Kiste öffnen, einsteigen</p>
+<div class="keys"><kbd>W A S D</kbd><span>Schiff fahren und an Land laufen</span><kbd>Tippen</kbd><span>Kanonenschuss</span>
+<kbd>R</kbd><span>Zielsuchende Rakete</span><kbd>Leertaste</kbd><span>Bombe ablegen</span><kbd>E</kbd><span>Insel betreten, Kiste öffnen, einsteigen</span></div>
 <details><summary>Ich bin der Host</summary><input id="pw" type="password" placeholder="Host-Passwort"></details>
-<button id="join">Beitreten</button></div>
-<div id="panel" class="box" hidden></div><button id="gear">Host-Menü</button><script>
+<button id="join" class="big">In See stechen</button></div></div>
+<div id="browse" class="screen" hidden><div class="card"><h2>Offene Lobbys</h2><p id="msg"></p><div id="list"></div>
+<input id="code" placeholder="Code für private Lobby" maxlength="5"><button id="bycode">Mit Code anfragen</button>
+<div id="create" hidden><h2>Neue Lobby</h2><input id="rname" placeholder="Name der Lobby" maxlength="20">
+<label><input id="priv" type="checkbox"> Privat (nur mit Code)</label><button id="mk" class="big">Lobby öffnen</button></div></div></div>
+<div id="wait" class="screen" hidden><div class="card"><h2 id="title"></h2><p id="sub"></p><div id="players"></div>
+<div id="ctl"></div><button id="leave" class="red">Lobby verlassen</button></div></div>
+<div id="panel" hidden></div><button id="gear" hidden>⚙ Host-Menü</button>
+<script>
 const cv=document.querySelector("canvas"),g=cv.getContext("2d");
-let id=Math.random().toString(36).slice(2),name="",key="",info=null,lobby=false,open=false,shown="";
-try{id=localStorage.id=localStorage.id||id}catch(e){}
+const rnd=()=>Math.random().toString(36).slice(2,12);
+const id=rnd();let dev=rnd(),name="",key="",room="",code="",info=null,open=false,shown="";
+try{dev=localStorage.dev=localStorage.dev||dev}catch(e){}
 const $=i=>document.getElementById(i);
-$("join").onclick=()=>{name=$("nm").value.trim()||"Pirat";key=$("pw").value;$("menu").hidden=true;$("join").blur();status="Verbinde...";net()};
-$("gear").onclick=()=>{open=!open;$("gear").blur();ui()};
-function cmd(c,a){actions.push(["host",c,a]);send()}
-function el(tag,text,parent,fn){const e=document.createElement(tag);e.textContent=text;parent.append(e);
- if(fn)e.onclick=()=>{e.blur();fn()};return e}
-function ui(){const p=$("panel"),host=info&&info.host;
- $("gear").style.display=host&&!lobby?"block":"none";
- const sig=JSON.stringify([info,lobby,open]);if(sig===shown)return;shown=sig;
- p.hidden=!info||(!lobby&&!(host&&open));p.className="box"+(lobby?" mid":"");p.replaceChildren();if(p.hidden)return;
- el("h3",lobby?"Lobby":"Host-Menü",p);
- if(!info.ok)el("p","Warte, bis der Host dich reinlässt...",p);
- else if(lobby&&!host)el("p","Warte auf den Rundenstart...",p);
- if(lobby&&!host&&!info.hostkey)el("p","Achtung: HOST_KEY fehlt auf dem Server.",p);
- for(const q of info.players){const row=el("div",q.name+(q.boss?" (Host)":q.ok?"":" (wartet)"),p);
-  if(host&&!q.boss){if(!q.ok)el("button","Reinlassen",row,()=>cmd("accept",q.id));
-   el("button",q.ok?"Kicken":"Ablehnen",row,()=>cmd("kick",q.id))}}
- if(!host)return;
- const b=el("div","Bots: "+info.bots,p);el("button","−",b,()=>cmd("bots",-1));el("button","+",b,()=>cmd("bots",1));
- if(lobby){el("button","Runde starten",p,()=>cmd("start",0));return}
- el("h4","Mir geben",p);
- for(const[k,t]of[["balls","+100 Kugeln"],["rockets","+10 Raketen"],["bombs","+10 Bomben"],["cannon","Kanonen +1"],
-  ["sail","Segel +1"],["hull","Rumpf +1"],["heal","Reparieren"],["god","Unverwundbar an/aus"]])el("button",t,p,()=>cmd("give",k));
- el("button","Runde beenden",p,()=>cmd("stop",0))}
 const keys={},buf=[];let isl=[],off=Infinity,count=0,rate=0,send=()=>{},own=null,last=performance.now();
-setInterval(()=>{rate=count;count=0},1000);let actions=[],S=null,cam={x:0,y:0},status="";
+let actions=[],S=null,cam={x:0,y:0},note="",noteUntil=0;
+setInterval(()=>{rate=count;count=0},1000);
+function view(v){for(const s of["menu","browse","wait"])$(s).hidden=s!==v;if(v){$("panel").hidden=true;$("gear").hidden=true}}
+function cmd(...a){actions.push(a);send()}
+function el(tag,text,parent,fn,cls){const e=document.createElement(tag);e.textContent=text;parent.append(e);
+ if(cls)e.className=cls;if(fn)e.onclick=()=>{e.blur();fn()};return e}
+$("join").onclick=()=>{name=$("nm").value.trim()||"Pirat";key=$("pw").value;$("join").blur();view("browse");$("msg").textContent="Verbinde... (kann eine Minute dauern)";net()};
+$("bycode").onclick=()=>{room="";code=$("code").value;send()};
+$("mk").onclick=()=>cmd("create",$("rname").value,$("priv").checked);
+$("leave").onclick=()=>cmd("leave");
+$("gear").onclick=()=>{open=!open;$("gear").blur();$("panel").hidden=!open};
+function changed(o){const s=JSON.stringify(o);if(s===shown)return false;shown=s;return true}
+function showMenu(m){view("browse");if(m.msg){note=m.msg;noteUntil=Date.now()+8000}
+ $("msg").textContent=Date.now()<noteUntil?note:m.hostkey?"":"HOST_KEY fehlt auf dem Server!";
+ if(!changed({...m,msg:""}))return;
+ $("create").hidden=!m.host;const l=$("list");l.replaceChildren();
+ if(!m.rooms.length)el("p","Gerade ist keine Lobby offen.",l);
+ for(const r of m.rooms){const row=el("div","",l,null,"row");
+  el("span",(r.private?"🔒 ":"⚓ ")+r.name+" · "+r.n+"/4"+(r.running?" · läuft":""),row);
+  el("button","Anfragen",row,()=>{room=r.id;code="";send()})}}
+function players(box,i){for(const q of i.players){const row=el("div","",box,null,"row");
+ el("span",(q.boss?"👑 ":q.ok?"🏴‍☠️ ":"⏳ ")+q.name,row);
+ if(i.host&&!q.boss){const b=el("span","",row);if(!q.ok)el("button","✔",b,()=>cmd("host","accept",q.id));
+  el("button",q.ok?"Kicken":"✖",b,()=>cmd("host",q.ok?"kick":"reject",q.id),"red")}}}
+function bots(box,i){const row=el("div","",box,null,"row");el("span","🤖 Bots: "+i.bots,row);const b=el("span","",row);
+ el("button","−",b,()=>cmd("host","bots",-1));el("button","+",b,()=>cmd("host","bots",1))}
+function showWait(i){view("wait");if(!changed(i))return;$("title").textContent=i.title;
+ $("sub").textContent=!i.ok?"Anfrage gesendet. Warte auf den Host...":i.host?"Code für Freunde: "+i.code:"Du bist drin! Warte auf den Start.";
+ $("players").replaceChildren();players($("players"),i);const c=$("ctl");c.replaceChildren();if(!i.host)return;
+ bots(c,i);el("button","Runde starten",c,()=>cmd("host","start",0),"big");el("button","Lobby schließen",c,()=>cmd("close"),"red")}
+function showGame(i){view(null);$("gear").hidden=!i.host;const p=$("panel");p.hidden=!(i.host&&open);
+ if(!changed(i)||!i.host)return;p.replaceChildren();el("h2","Host-Menü",p);players(p,i);bots(p,i);
+ for(const[k,t]of[["balls","+100 Kugeln"],["rockets","+10 Raketen"],["bombs","+10 Bomben"],["cannon","Kanonen +1"],
+  ["sail","Segel +1"],["hull","Rumpf +1"],["heal","Reparieren"],["god","Unverwundbar"]])el("button",t,p,()=>cmd("host","give",k));
+ el("button","Runde beenden",p,()=>cmd("host","stop",0),"red")}
 addEventListener("keydown",e=>{if(e.target.tagName==="INPUT")return;const k=e.key.toLowerCase();keys[k]=1;
  if(e.repeat)return;setTimeout(send,0);if(k==="e")actions.push(["e"]);if(k==="r")actions.push(["rocket"]);
  if(k===" "){actions.push(["bomb"]);e.preventDefault()}});
@@ -52,14 +79,15 @@ cv.addEventListener("pointerdown",e=>{const r=cv.getBoundingClientRect(),
  y=(e.clientY-r.top-(r.height-720*f)/2)/f;actions.push(["ball",x+cam.x,y+cam.y]);send()});
 function net(){
  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws");
- send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,name,key,keys,actions:actions.splice(0)}))};
+ send=()=>{if(ws.readyState===1&&ws.bufferedAmount<2000)ws.send(JSON.stringify({id,dev,name,key,room,code,keys,actions:actions.splice(0)}))};
  let timer;ws.onopen=()=>{send();timer=setInterval(send,66)};
- let gone=false;
- ws.onmessage=e=>{const d=JSON.parse(e.data);if(d.kicked){gone=true;info=null;buf.length=0;status="Du wurdest vom Host entfernt.";ws.close();ui()}
-  else if(d.full){status="Server voll"}
-  else if(d.lobby){info=d.lobby;lobby=true;open=false;buf.length=0;off=Infinity;own=null;status="";ui()}else{info=d.info;lobby=false;ui();if(d.islands)isl=d.islands;d.islands=isl;count++;
-  off=Math.min(off+1,performance.now()-d.t);buf.push(d);if(buf.length>20)buf.shift();status=""}};
- ws.onclose=()=>{clearInterval(timer);buf.length=0;off=Infinity;if(gone)return;status="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
+ const reset=()=>{buf.length=0;off=Infinity;own=null};
+ ws.onmessage=e=>{const d=JSON.parse(e.data);
+  if(d.menu){if(d.reset){room="";code=""}reset();showMenu(d.menu)}
+  else if(d.lobby){room=d.lobby.room;code="";reset();showWait(d.lobby)}
+  else{room=d.info.room;code="";showGame(d.info);if(d.islands)isl=d.islands;d.islands=isl;count++;
+   off=Math.min(off+1,performance.now()-d.t);buf.push(d);if(buf.length>20)buf.shift()}};
+ ws.onclose=()=>{clearInterval(timer);reset();view("browse");shown="";$("msg").textContent="Verbindung weg, neuer Versuch...";setTimeout(net,3000)}}
 // Zeigt die Welt 130 ms verzoegert und gleitet zwischen zwei Server-Staenden
 function smooth(){if(!buf.length)return null;const t=performance.now()-off-80;
  let n=buf.findIndex(d=>d.t>t);if(n<0)return buf[buf.length-1];if(n===0)return buf[0];
@@ -88,33 +116,55 @@ function predict(dt){const d=buf[buf.length-1],s=d&&d.ships.find(s=>s.me);
  const da=s.a+turn*1.8*lag-own.a;own.a+=Math.atan2(Math.sin(da),Math.cos(da))*k;
  own.x+=(s.x+Math.cos(s.a)*s.v*lag-own.x)*k;own.y+=(s.y+Math.sin(s.a)*s.v*lag-own.y)*k;
  own.v+=(s.v-own.v)*k*.5}
-function circle(x,y,r,c,line){g.beginPath();g.arc(x-cam.x,y-cam.y,r,0,7);
- if(line){g.strokeStyle=c;g.lineWidth=line;g.stroke()}else{g.fillStyle=c;g.fill()}}
-function text(t,x,y,size=22,c="#fff"){g.font="bold "+size+"px sans-serif";g.fillStyle=c;g.fillText(t,x,y)}
-function draw(){requestAnimationFrame(draw);S=smooth();const now=performance.now();predict(Math.min((now-last)/1000,.1));last=now;
- if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap}:s)};g.fillStyle="#1c5c8c";g.fillRect(0,0,1280,720);
- if(!S){text(status,500,360);return}
- const me=S.ships.find(s=>s.me);
- const view=me||S.ships[0];if(view){const f=view.cap||view;cam.x=f.x-640;cam.y=f.y-360}
- for(const i of S.islands){circle(i.x,i.y,i.r,"#e1c88c");circle(i.x,i.y,i.r*.65,"#468c46");
-  for(const b of i.boxes){g.fillStyle="#f0be32";g.fillRect(b[0]-cam.x-13,b[1]-cam.y-10,26,20)}}
- for(const l of S.loot)circle(l[0],l[1],14,"#f0be32",5);
- for(const[,k,x,y]of S.shots)circle(x,y,k==="bomb"?11:6,k==="rocket"?"#f50":"#111");
- S.ships.forEach(s=>{const x=s.x-cam.x,y=s.y-cam.y;g.save();g.translate(x,y);g.rotate(s.a);
-  g.fillStyle=s.me?"#8c5a2d":"#8b3264";g.beginPath();g.moveTo(34,0);g.lineTo(14,-15);g.lineTo(-28,-13);
-  g.lineTo(-28,13);g.lineTo(14,15);g.fill();g.fillStyle="#f5f5eb";g.fillRect(8,-18,6,36);g.fillRect(-14,-18,6,36);
-  g.restore();g.fillStyle=s.me?"#5ad264":"#d23c32";g.fillRect(x-25,y-38,50*Math.max(0,s.hp/s.max),6);
-  text(s.name,x-22,y-44,14);
-  if(s.cap){circle(s.cap.x,s.cap.y,10,"#d23c32");circle(s.cap.x,s.cap.y-9,7,"#f0c8a0")}});
- circle(1500,1500,S.zone,"#d23c32",6);
- if(me){const m=S.me;text(`HP ${Math.ceil(me.hp)}/${me.max}   Schiffe: ${S.ships.length}`,15,62);
-  text(`Kugeln ${m.balls}  Raketen ${m.rockets}  Bomben ${m.bombs}`,15,90);
-  text(`Kanonen ${m.cannon}  Segel ${m.sail}  Rumpf ${m.hull}`,15,118,22,"#f0be32");
-  text(m.msg,460,670,24,"#f0be32")}else text("Du schaust bis zur nächsten Runde zu.",420,70,24);
- g.fillStyle="#000a";g.fillRect(0,0,1280,36);
- text("WASD fahren/laufen  |  Tippen Kanone  |  R Rakete  |  Leertaste Bombe  |  E Insel/Kiste/Schiff",15,25,20);
- if(S.over)text("Runde vorbei! Sieger: "+S.winner,380,330,36,"#f0be32");
- text(rate+" Updates/s",1100,705,18);
- if(status)text(status,500,130)}
+let parts=[],seen=new Map();
+function circle(x,y,r,c,line){g.beginPath();g.arc(x,y,Math.max(0,r),0,7);if(line){g.strokeStyle=c;g.lineWidth=line;g.stroke()}else{g.fillStyle=c;g.fill()}}
+function text(t,x,y,size=22,c="#f7ecd0",align="left"){g.font="800 "+size+"px Nunito,sans-serif";g.textAlign=align;g.fillStyle="#000a";g.fillText(t,x+2,y+2);g.fillStyle=c;g.fillText(t,x,y);g.textAlign="left"}
+function box(x,y,w,h,c="#22150de0",line="#c9973f"){g.fillStyle=c;g.strokeStyle=line;g.lineWidth=2;g.beginPath();
+ if(g.roundRect)g.roundRect(x,y,w,h,10);else g.rect(x,y,w,h);g.fill();if(line)g.stroke()}
+function poly(pts,c){g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fillStyle=c;g.fill()}
+function ship(s,t){g.save();g.translate(s.x-cam.x,s.y-cam.y);g.rotate(s.a);
+ if(Math.abs(s.v)>20)for(let i=1;i<6;i++){circle(-28-i*13,Math.sin(t*8+i)*3,4+i*2,`rgba(255,255,255,${.28-i*.045})`)}
+ poly([[40,0],[18,-18],[-30,-15],[-34,0],[-30,15],[18,18]],"#2b1608");
+ poly([[35,0],[16,-14],[-27,-12],[-27,12],[16,14]],s.me?"#b9772f":s.bot?"#6d4a3a":"#8b3f68");
+ for(const x of[-18,-6,6])for(const y of[-17,13]){g.fillStyle="#111";g.fillRect(x,y,5,5)}
+ for(const x of[12,-12]){g.beginPath();g.moveTo(x,-22);g.quadraticCurveTo(x+17,0,x,22);g.quadraticCurveTo(x+6,0,x,-22);g.fillStyle="#f5efdc";g.fill();circle(x,0,3,"#2b1608")}
+ poly([[-12,0],[-30,-5],[-30,5]],s.me?"#3ddc6a":"#e2463a");g.restore()}
+function draw(){requestAnimationFrame(draw);const now=performance.now(),dt=Math.min((now-last)/1000,.1),t=now/1000;last=now;
+ S=smooth();predict(dt);if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap}:s)};
+ const sea=g.createLinearGradient(0,0,0,720);sea.addColorStop(0,"#1f7ea6");sea.addColorStop(1,"#0f4d78");g.fillStyle=sea;g.fillRect(0,0,1280,720);
+ if(!S){seen.clear();parts=[];return}
+ const me=S.ships.find(s=>s.me),view=me||S.ships[0];if(view){const f=view.cap||view;cam.x=f.x-640;cam.y=f.y-360}
+ g.strokeStyle="#ffffff30";g.lineWidth=2;
+ for(let x=-((cam.x%140+140)%140);x<1420;x+=140)for(let y=-((cam.y%100+100)%100);y<820;y+=100){
+  g.beginPath();g.arc(x+Math.sin(t*1.5+(y+cam.y)*.02)*10,y,18,.5,2.6);g.stroke()}
+ for(const i of S.islands){const x=i.x-cam.x,y=i.y-cam.y;
+  circle(x,y,i.r+28,"#3fb8c455");circle(x,y,i.r+12+Math.sin(t*2)*3,"#d8f6f066");circle(x,y,i.r,"#e9cf8b");circle(x,y,i.r*.72,"#5aa84f");circle(x-10,y-12,i.r*.45,"#3f8c42");
+  for(let p=0;p<4;p++){const a=p*1.7+i.x,px=x+Math.cos(a)*i.r*.55,py=y+Math.sin(a)*i.r*.55;circle(px+8,py+8,18,"#0003");
+   for(let l=0;l<6;l++){g.beginPath();g.ellipse(px+Math.cos(l)*11,py+Math.sin(l)*11,15,5,l,0,7);g.fillStyle=l%2?"#2f7a32":"#46a043";g.fill()}circle(px,py,5,"#7a4f22")}
+  for(const[bx,by]of i.boxes){const cx=bx-cam.x,cy=by-cam.y;circle(cx,cy,22,`rgba(255,220,90,${.25+Math.sin(t*4)*.15})`);
+   box(cx-15,cy-11,30,22,"#8a5524","#ffd36b");g.fillStyle="#ffd36b";g.fillRect(cx-3,cy-5,6,9)}}
+ for(const[lx,ly]of S.loot){const x=lx-cam.x,y=ly-cam.y+Math.sin(t*3)*3;circle(x,y,15,"#8a5524");circle(x,y,15,"#ffd36b",3);circle(x,y,6,"#ffd36b")}
+ const cur=new Map(S.shots.map(s=>[s[0],s]));
+ for(const[i,s]of seen)if(!cur.has(i))parts.push({x:s[2],y:s[3],life:1,r:s[1]==="ball"?22:60});seen=cur;
+ for(const[,k,sx,sy]of S.shots){const x=sx-cam.x,y=sy-cam.y;
+  if(k==="rocket"){circle(x,y,13,"#ff8a2a66");circle(x,y,7,"#ffdd66")}else if(k==="bomb"){circle(x,y,12,"#161616");circle(x,y-12,3+Math.sin(t*12),"#ff5533")}else circle(x,y,6,"#161616")}
+ for(const s of S.ships){const x=s.x-cam.x,y=s.y-cam.y;ship(s,t);
+  box(x-32,y-42,64,8,"#0008",null);box(x-31,y-41,62*Math.max(0,s.hp/s.max),6,s.me?"#3ddc6a":"#ff5a48",null);
+  text(s.name,x,y-48,14,s.me?"#8dffad":"#fff","center");
+  if(s.cap){const cx=s.cap.x-cam.x,cy=s.cap.y-cam.y;circle(cx,cy+4,12,"#0004");circle(cx,cy,10,"#c23a2b");circle(cx,cy-9,7,"#f0c8a0");box(cx-11,cy-19,22,6,"#161616",null)}}
+ parts=parts.filter(p=>(p.life-=dt*2.5)>0);
+ for(const p of parts){const x=p.x-cam.x,y=p.y-cam.y,r=p.r*(1.3-p.life);circle(x,y,r,`rgba(255,160,50,${p.life})`);circle(x,y,r*.5,`rgba(255,240,170,${p.life})`)}
+ g.beginPath();g.rect(0,0,1280,720);g.arc(1500-cam.x,1500-cam.y,S.zone,0,7);g.fillStyle="#2a0d4a88";g.fill("evenodd");circle(1500-cam.x,1500-cam.y,S.zone,"#c77dff",5);
+ box(8,6,1264,32);text("WASD fahren/laufen   •   Tippen Kanone   •   R Rakete   •   Leertaste Bombe   •   E Insel / Kiste / Schiff",640,29,18,"#f7ecd0","center");
+ if(me){const m=S.me;box(10,46,320,112);box(22,58,296,18,"#0008",null);box(22,58,296*Math.max(0,me.hp/me.max),18,"#e2463a",null);
+  text("❤ "+Math.ceil(me.hp)+" / "+me.max,170,73,15,"#fff","center");
+  text(`⚫ ${m.balls}    🚀 ${m.rockets}    💣 ${m.bombs}`,22,106,20);text(`Kanonen ${m.cannon} · Segel ${m.sail} · Rumpf ${m.hull}`,22,138,17,"#ffd36b");
+  box(340,664,600,36);text(m.msg,640,689,20,"#ffd36b","center")}
+ else text("👁 Zuschauer – du spielst ab der nächsten Runde",640,80,24,"#ffd36b","center");
+ text("⛵ "+S.ships.length+" Schiffe",1175,230,20,"#f7ecd0","center");
+ const k=170/3000;box(1090,46,170,170,"#0b3552dd");for(const i of S.islands)circle(1090+i.x*k,46+i.y*k,i.r*k,"#e9cf8b");
+ circle(1090+1500*k,131+(0),Math.min(S.zone*k,85),"#c77dff",2);if(me)circle(1090+me.x*k,46+me.y*k,5,"#3ddc6a");
+ text(rate+" Updates/s",1270,712,13,"#fff8","right");
+ if(S.over){box(340,290,600,110);text("Runde vorbei!",640,335,34,"#ffd36b","center");text("Sieger: "+S.winner,640,378,26,"#fff","center")}}
 draw();
 </script></body></html>
