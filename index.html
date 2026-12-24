@@ -17,7 +17,7 @@ button.red{background:linear-gradient(#ff8a72,#c23a2b);color:#fff}.big{width:100
 </style></head><body><canvas width="1280" height="720"></canvas>
 <div id="menu" class="screen"><div class="card"><h1>☠ Piraten Royale</h1>
 <input id="nm" placeholder="Dein Piratenname" maxlength="12">
-<div class="keys"><kbd>W A S D</kbd><span>Schiff fahren und an Land laufen</span><kbd>Tippen</kbd><span>Kanonenschuss</span>
+<div class="keys"><kbd>W A S D</kbd><span>Schiff fahren und an Land laufen</span><kbd>Tippen</kbd><span>Kanonenschuss, an Land: Schwerthieb</span>
 <kbd>R</kbd><span>Zielsuchende Rakete</span><kbd>Leertaste</kbd><span>Bombe ablegen</span><kbd>E</kbd><span>Insel betreten, Kiste öffnen, einsteigen</span></div>
 <details><summary>Ich bin der Host</summary><input id="pw" type="password" placeholder="Host-Passwort"></details>
 <button id="join" class="big">In See stechen</button></div></div>
@@ -29,6 +29,7 @@ button.red{background:linear-gradient(#ff8a72,#c23a2b);color:#fff}.big{width:100
 <div id="ctl"></div><button id="leave" class="red">Lobby verlassen</button></div></div>
 <div id="panel" hidden></div><button id="gear" hidden>⚙ Host-Menü</button>
 <script>
+const WORLD=6000,HALF=WORLD/2,LOOT={repair:["#35c759","Heilung"],balls:["#8e9aaf","Kugeln"],rockets:["#ff8c1a","Raketen"],bombs:["#9b59d0","Bomben"],cannon:["#e53935","Kanonen"],sail:["#4fc3f7","Segel"],hull:["#f5d000","Rumpf"]};
 const cv=document.querySelector("canvas"),g=cv.getContext("2d");
 const rnd=()=>Math.random().toString(36).slice(2,12);
 const id=rnd();let dev=rnd(),name="",key="",room="",code="",info=null,open=false,shown="";
@@ -56,15 +57,17 @@ function showMenu(m){view("browse");if(m.msg){note=m.msg;noteUntil=Date.now()+80
   el("span",(r.private?"🔒 ":"⚓ ")+r.name+" · "+r.n+"/4"+(r.running?" · läuft":""),row);
   el("button","Anfragen",row,()=>{room=r.id;code="";send()})}}
 function players(box,i){for(const q of i.players){const row=el("div","",box,null,"row");
- el("span",(q.boss?"👑 ":q.ok?"🏴‍☠️ ":"⏳ ")+q.name,row);
+ el("span",(q.boss?"👑 ":q.ok?"🏴‍☠️ ":"⏳ ")+q.name+(i.duo?" · Team "+q.team:""),row);
+ if(i.duo&&q.me&&!$("wait").hidden)el("button","Team wechseln",row,()=>cmd("team"));
  if(i.host&&!q.boss){const b=el("span","",row);if(!q.ok)el("button","✔",b,()=>cmd("host","accept",q.id));
   el("button",q.ok?"Kicken":"✖",b,()=>cmd("host",q.ok?"kick":"reject",q.id),"red")}}}
 function bots(box,i){const row=el("div","",box,null,"row");el("span","🤖 Bots: "+i.bots,row);const b=el("span","",row);
  el("button","−",b,()=>cmd("host","bots",-1));el("button","+",b,()=>cmd("host","bots",1))}
 function showWait(i){view("wait");if(!changed(i))return;$("title").textContent=i.title;
  $("sub").textContent=!i.ok?"Anfrage gesendet. Warte auf den Host...":i.host?"Code für Freunde: "+i.code:"Du bist drin! Warte auf den Start.";
+ if(i.duo)$("sub").textContent+=" · DUO: gleiche Teamnummer = Partner";
  $("players").replaceChildren();players($("players"),i);const c=$("ctl");c.replaceChildren();if(!i.host)return;
- bots(c,i);el("button","Runde starten",c,()=>cmd("host","start",0),"big");el("button","Lobby schließen",c,()=>cmd("close"),"red")}
+ bots(c,i);el("button",i.duo?"Modus: DUO":"Modus: Solo",c,()=>cmd("host","duo",0),"big");el("button","Runde starten",c,()=>cmd("host","start",0),"big");el("button","Lobby schließen",c,()=>cmd("close"),"red")}
 function showGame(i){view(null);$("gear").hidden=!i.host;const p=$("panel");p.hidden=!(i.host&&open);
  if(!changed(i)||!i.host)return;p.replaceChildren();el("h2","Host-Menü",p);players(p,i);bots(p,i);
  for(const[k,t]of[["balls","+100 Kugeln"],["rockets","+10 Raketen"],["bombs","+10 Bomben"],["cannon","Kanonen +1"],
@@ -97,7 +100,7 @@ function smooth(){if(!buf.length)return null;const t=performance.now()-off-80;
   ships:b.ships.map(s=>{const o=ships.get(s.id);if(!o)return s;
    const turn=Math.atan2(Math.sin(s.a-o.a),Math.cos(s.a-o.a));
    return{...s,x:mix(o.x,s.x),y:mix(o.y,s.y),a:o.a+turn*f,
-    cap:s.cap&&o.cap?{x:mix(o.cap.x,s.cap.x),y:mix(o.cap.y,s.cap.y)}:s.cap}}),
+    cap:s.cap&&o.cap?{...s.cap,x:mix(o.cap.x,s.cap.x),y:mix(o.cap.y,s.cap.y)}:s.cap}}),
   shots:b.shots.map(s=>{const o=shots.get(s[0]);return o?[s[0],s[1],mix(o[2],s[2]),mix(o[3],s[3])]:s})}}
 // Vorhersage: das eigene Schiff reagiert sofort, der Server korrigiert sanft
 function predict(dt){const d=buf[buf.length-1],s=d&&d.ships.find(s=>s.me);
@@ -125,45 +128,49 @@ function poly(pts,c){g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(x,y):g.move
 function ship(s,t){g.save();g.translate(s.x-cam.x,s.y-cam.y);g.rotate(s.a);
  if(Math.abs(s.v)>20)for(let i=1;i<6;i++){circle(-28-i*13,Math.sin(t*8+i)*3,4+i*2,`rgba(255,255,255,${.28-i*.045})`)}
  poly([[40,0],[18,-18],[-30,-15],[-34,0],[-30,15],[18,18]],"#2b1608");
- poly([[35,0],[16,-14],[-27,-12],[-27,12],[16,14]],s.me?"#b9772f":s.bot?"#6d4a3a":"#8b3f68");
+ poly([[35,0],[16,-14],[-27,-12],[-27,12],[16,14]],s.me?"#b9772f":s.mate?"#2f6fb5":s.bot?"#6d4a3a":"#8b3f68");
  for(const x of[-18,-6,6])for(const y of[-17,13]){g.fillStyle="#111";g.fillRect(x,y,5,5)}
  for(const x of[12,-12]){g.beginPath();g.moveTo(x,-22);g.quadraticCurveTo(x+17,0,x,22);g.quadraticCurveTo(x+6,0,x,-22);g.fillStyle="#f5efdc";g.fill();circle(x,0,3,"#2b1608")}
  poly([[-12,0],[-30,-5],[-30,5]],s.me?"#3ddc6a":"#e2463a");g.restore()}
 function draw(){requestAnimationFrame(draw);const now=performance.now(),dt=Math.min((now-last)/1000,.1),t=now/1000;last=now;
- S=smooth();predict(dt);if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap}:s)};
+ S=smooth();predict(dt);if(S&&own)S={...S,ships:S.ships.map(s=>s.me?{...s,x:own.x,y:own.y,a:own.a,cap:own.cap&&s.cap?{...s.cap,x:own.cap.x,y:own.cap.y}:own.cap}:s)};
  const sea=g.createLinearGradient(0,0,0,720);sea.addColorStop(0,"#1f7ea6");sea.addColorStop(1,"#0f4d78");g.fillStyle=sea;g.fillRect(0,0,1280,720);
  if(!S){seen.clear();parts=[];return}
- const me=S.ships.find(s=>s.me),view=me||S.ships[0];if(view){const f=view.cap||view;cam.x=f.x-640;cam.y=f.y-360}
+ const me=S.ships.find(s=>s.me),view=me||S.ships.find(s=>s.mate)||S.ships[0];if(view){const f=view.cap||view;cam.x=f.x-640;cam.y=f.y-360}
  g.strokeStyle="#ffffff30";g.lineWidth=2;
  for(let x=-((cam.x%140+140)%140);x<1420;x+=140)for(let y=-((cam.y%100+100)%100);y<820;y+=100){
   g.beginPath();g.arc(x+Math.sin(t*1.5+(y+cam.y)*.02)*10,y,18,.5,2.6);g.stroke()}
  for(const i of S.islands){const x=i.x-cam.x,y=i.y-cam.y;
-  circle(x,y,i.r+28,"#3fb8c455");circle(x,y,i.r+12+Math.sin(t*2)*3,"#d8f6f066");circle(x,y,i.r,"#e9cf8b");circle(x,y,i.r*.72,"#5aa84f");circle(x-10,y-12,i.r*.45,"#3f8c42");
+  if(x<-250||x>1530||y<-250||y>970)continue;circle(x,y,i.r+28,"#3fb8c455");circle(x,y,i.r+12+Math.sin(t*2)*3,"#d8f6f066");circle(x,y,i.r,"#e9cf8b");circle(x,y,i.r*.72,"#5aa84f");circle(x-10,y-12,i.r*.45,"#3f8c42");
   for(let p=0;p<4;p++){const a=p*1.7+i.x,px=x+Math.cos(a)*i.r*.55,py=y+Math.sin(a)*i.r*.55;circle(px+8,py+8,18,"#0003");
    for(let l=0;l<6;l++){g.beginPath();g.ellipse(px+Math.cos(l)*11,py+Math.sin(l)*11,15,5,l,0,7);g.fillStyle=l%2?"#2f7a32":"#46a043";g.fill()}circle(px,py,5,"#7a4f22")}
-  for(const[bx,by]of i.boxes){const cx=bx-cam.x,cy=by-cam.y;circle(cx,cy,22,`rgba(255,220,90,${.25+Math.sin(t*4)*.15})`);
-   box(cx-15,cy-11,30,22,"#8a5524","#ffd36b");g.fillStyle="#ffd36b";g.fillRect(cx-3,cy-5,6,9)}}
+  for(const[bx,by,k]of i.boxes){const cx=bx-cam.x,cy=by-cam.y,c=LOOT[k][0];g.globalAlpha=.3+Math.sin(t*4)*.15;circle(cx,cy,23,c);g.globalAlpha=1;
+   box(cx-15,cy-11,30,22,c,"#fff");g.fillStyle="#2b1608";g.fillRect(cx-3,cy-5,6,9)}}
  for(const[lx,ly]of S.loot){const x=lx-cam.x,y=ly-cam.y+Math.sin(t*3)*3;circle(x,y,15,"#8a5524");circle(x,y,15,"#ffd36b",3);circle(x,y,6,"#ffd36b")}
  const cur=new Map(S.shots.map(s=>[s[0],s]));
  for(const[i,s]of seen)if(!cur.has(i))parts.push({x:s[2],y:s[3],life:1,r:s[1]==="ball"?22:60});seen=cur;
  for(const[,k,sx,sy]of S.shots){const x=sx-cam.x,y=sy-cam.y;
   if(k==="rocket"){circle(x,y,13,"#ff8a2a66");circle(x,y,7,"#ffdd66")}else if(k==="bomb"){circle(x,y,12,"#161616");circle(x,y-12,3+Math.sin(t*12),"#ff5533")}else circle(x,y,6,"#161616")}
  for(const s of S.ships){const x=s.x-cam.x,y=s.y-cam.y;ship(s,t);
-  box(x-32,y-42,64,8,"#0008",null);box(x-31,y-41,62*Math.max(0,s.hp/s.max),6,s.me?"#3ddc6a":"#ff5a48",null);
-  text(s.name,x,y-48,14,s.me?"#8dffad":"#fff","center");
-  if(s.cap){const cx=s.cap.x-cam.x,cy=s.cap.y-cam.y;circle(cx,cy+4,12,"#0004");circle(cx,cy,10,"#c23a2b");circle(cx,cy-9,7,"#f0c8a0");box(cx-11,cy-19,22,6,"#161616",null)}}
+  box(x-32,y-42,64,8,"#0008",null);box(x-31,y-41,62*Math.max(0,s.hp/s.max),6,s.me?"#3ddc6a":s.mate?"#4db8ff":"#ff5a48",null);
+  text(s.name,x,y-48,14,s.me?"#8dffad":s.mate?"#8fd4ff":"#fff","center");
+  if(s.cap){const cx=s.cap.x-cam.x,cy=s.cap.y-cam.y;circle(cx,cy+4,12,"#0004");circle(cx,cy,10,"#c23a2b");circle(cx,cy-9,7,"#f0c8a0");box(cx-11,cy-19,22,6,"#161616",null);
+   g.save();g.translate(cx,cy);g.rotate(s.cap.d+(s.sw>0?(s.sw/.25-.5)*-2.4:.7));
+   g.fillStyle="#7a4f22";g.fillRect(8,-2,9,4);g.fillStyle="#ffd36b";g.fillRect(16,-7,4,14);poly([[20,-3],[42,-2],[48,0],[42,2],[20,3]],"#e8eef5");g.restore();
+   box(cx-21,cy-32,42,6,"#0008",null);box(cx-20,cy-31,40*Math.max(0,s.php/100),4,s.me?"#3ddc6a":s.mate?"#4db8ff":"#ff5a48",null);text(s.name,cx,cy-36,12,"#fff","center")}}
  parts=parts.filter(p=>(p.life-=dt*2.5)>0);
  for(const p of parts){const x=p.x-cam.x,y=p.y-cam.y,r=p.r*(1.3-p.life);circle(x,y,r,`rgba(255,160,50,${p.life})`);circle(x,y,r*.5,`rgba(255,240,170,${p.life})`)}
- g.beginPath();g.rect(0,0,1280,720);g.arc(1500-cam.x,1500-cam.y,S.zone,0,7);g.fillStyle="#2a0d4a88";g.fill("evenodd");circle(1500-cam.x,1500-cam.y,S.zone,"#c77dff",5);
+ g.beginPath();g.rect(0,0,1280,720);g.arc(HALF-cam.x,HALF-cam.y,S.zone,0,7);g.fillStyle="#2a0d4a88";g.fill("evenodd");circle(HALF-cam.x,HALF-cam.y,S.zone,"#c77dff",5);
  box(8,6,1264,32);text("WASD fahren/laufen   •   Tippen Kanone   •   R Rakete   •   Leertaste Bombe   •   E Insel / Kiste / Schiff",640,29,18,"#f7ecd0","center");
  if(me){const m=S.me;box(10,46,320,112);box(22,58,296,18,"#0008",null);box(22,58,296*Math.max(0,me.hp/me.max),18,"#e2463a",null);
   text("❤ "+Math.ceil(me.hp)+" / "+me.max,170,73,15,"#fff","center");
-  text(`⚫ ${m.balls}    🚀 ${m.rockets}    💣 ${m.bombs}`,22,106,20);text(`Kanonen ${m.cannon} · Segel ${m.sail} · Rumpf ${m.hull}`,22,138,17,"#ffd36b");
+  text(`⚫ ${m.balls}    🚀 ${m.rockets}    💣 ${m.bombs}`,22,106,20);if(me.cap)text("🗡 "+Math.ceil(me.php)+" / 100",250,106,18,"#fff");text(`Kanonen ${m.cannon} · Segel ${m.sail} · Rumpf ${m.hull}`,22,138,17,"#ffd36b");
   box(340,664,600,36);text(m.msg,640,689,20,"#ffd36b","center")}
  else text("👁 Zuschauer – du spielst ab der nächsten Runde",640,80,24,"#ffd36b","center");
  text("⛵ "+S.ships.length+" Schiffe",1175,230,20,"#f7ecd0","center");
- const k=170/3000;box(1090,46,170,170,"#0b3552dd");for(const i of S.islands)circle(1090+i.x*k,46+i.y*k,i.r*k,"#e9cf8b");
- circle(1090+1500*k,131+(0),Math.min(S.zone*k,85),"#c77dff",2);if(me)circle(1090+me.x*k,46+me.y*k,5,"#3ddc6a");
+ const k=170/WORLD;box(1090,46,170,170,"#0b3552dd");for(const i of S.islands)circle(1090+i.x*k,46+i.y*k,i.r*k,"#e9cf8b");
+ g.save();g.beginPath();g.rect(1090,46,170,170);g.clip();circle(1175,131,S.zone*k,"#c77dff",2);g.restore();for(const s of S.ships)if(s.mate)circle(1090+s.x*k,46+s.y*k,4,"#4db8ff");if(me)circle(1090+me.x*k,46+me.y*k,5,"#3ddc6a");
+ Object.values(LOOT).forEach(([c,n],i)=>{box(1090,250+i*22,14,14,c,null);text(n,1112,262+i*22,13)});
  text(rate+" Updates/s",1270,712,13,"#fff8","right");
  if(S.over){box(340,290,600,110);text("Runde vorbei!",640,335,34,"#ffd36b","center");text("Sieger: "+S.winner,640,378,26,"#fff","center")}}
 draw();

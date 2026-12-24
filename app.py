@@ -2,7 +2,8 @@
 import asyncio, itertools, json, math, os, random, time
 from aiohttp import web
 
-WORLD, MAX_PLAYERS, TICK = 3000, 4, 0.05
+WORLD, MAX_PLAYERS, TICK = 6000, 4, 0.05
+LOOT = ["balls", "balls", "rockets", "bombs", "cannon", "sail", "hull", "repair"]
 C = WORLD / 2
 G, humans, ROOMS = {}, {}, {}     # G/humans zeigen immer auf die gerade bearbeitete Lobby
 HOST_KEY = os.environ.get("HOST_KEY", "")   # auf Render setzen, nie in den Code schreiben
@@ -17,29 +18,57 @@ def point():
     return {"x": random.uniform(200, WORLD - 200), "y": random.uniform(200, WORLD - 200)}
 
 
-def new_ship(pid=None, name="Bot"):
+def new_ship(pid=None, name="Bot", near=None, team=None):
     while True:
         p = point()
+        if near:        # Partner startet daneben
+            p = {k: max(40, min(WORLD - 40, near[k] + random.uniform(-200, 200))) for k in ("x", "y")}
         if all(dist(p, i) > i["r"] + 60 for i in G["islands"]):
             break
-    return dict(p, id=next(IDS), pid=pid, name=name, a=random.uniform(0, 6.28), v=0, hp=100, max=100,
+    sid = next(IDS)
+    return dict(p, id=sid, team=sid if team is None else team, php=100, scd=0, sw=0, pid=pid, name=name, a=random.uniform(0, 6.28), v=0, hp=300, max=300,
                 cannon=1, sail=1, hull=1, balls=40, rockets=2, bombs=2, cd=0,
                 cap=None, goal=point(), msg="Such dir eine Insel und loote!")
 
 
 def new_round():
     islands = []
-    while len(islands) < 10:
+    while len(islands) < 34:
         i = dict(point(), r=random.randint(110, 200))
         if all(dist(i, o) > i["r"] + o["r"] + 130 for o in islands):
             i["boxes"] = [[i["x"] + random.uniform(-.5, .5) * i["r"],
-                           i["y"] + random.uniform(-.5, .5) * i["r"]] for _ in range(3)]
+                           i["y"] + random.uniform(-.5, .5) * i["r"], random.choice(LOOT)] for _ in range(3)]
             islands.append(i)
     G.update(islands=islands, shots=[], loot=[], zone=WORLD * .75, time=0, over=0, winner="")
-    G["ships"] = [new_ship(pid, h["name"]) for pid, h in humans.items() if h["ok"]]
-    bots = len(G["ships"]) + G["bots"]
-    while len(G["ships"]) < bots:
-        G["ships"].append(new_ship())
+    players = [(pid, h) for pid, h in humans.items() if h["ok"]]
+    ships = G["ships"] = []
+    if not G["duo"]:
+        ships += [new_ship(pid, h["name"]) for pid, h in players]
+        for _ in range(G["bots"]):
+            ships.append(new_ship())
+        return
+    teams = []                      # je 2 Spieler mit gleicher Teamnummer
+    for n in sorted({h["pick"] for _, h in players}):
+        group = [p for p in players if p[1]["pick"] == n]
+        teams += [group[j:j + 2] for j in range(0, len(group), 2)]
+    bots = G["bots"]
+    for group in teams:
+        first = new_ship(group[0][0], group[0][1]["name"])
+        ships.append(first)
+        if len(group) == 2:
+            ships.append(new_ship(group[1][0], group[1][1]["name"], first, first["team"]))
+        else:                       # ohne Partner: ein Bot hilft
+            ships.append(new_ship(near=first, team=first["team"]))
+            bots -= 1
+        for pid, h in group:
+            h["t"] = first["team"]
+    if len(teams) == 1:
+        bots = max(bots, 2)         # es braucht Gegner
+    mate = None
+    for _ in range(max(0, bots)):
+        s = new_ship(near=mate, team=mate and mate["team"])
+        ships.append(s)
+        mate = None if mate else s
 
 
 def fire(s, kind, tx, ty):
@@ -64,8 +93,8 @@ def fire(s, kind, tx, ty):
                                life=1.1 if kind == "ball" else 3, dmg=9 if kind == "ball" else 30))
 
 
-def give_loot(s):
-    k = random.choice(["balls", "balls", "rockets", "bombs", "cannon", "sail", "hull", "repair"])
+def give_loot(s, k=None):
+    k = k or random.choice(LOOT)
     if k in ("balls", "rockets", "bombs"):
         n = 20 if k == "balls" else 3
         s[k] += n
@@ -73,11 +102,12 @@ def give_loot(s):
     elif k in ("cannon", "sail", "hull") and s[k] < 4:
         s[k] += 1
         if k == "hull":
-            s["max"] += 35
-            s["hp"] += 35
+            s["max"] += 105
+            s["hp"] += 105
         s["msg"] = {"cannon": "Kanonen", "sail": "Segel", "hull": "Rumpf"}[k] + f" Stufe {s[k]}!"
     else:
-        s["hp"] = min(s["max"], s["hp"] + 40)
+        s["hp"] = min(s["max"], s["hp"] + 120)
+        s["php"] = 100
         s["msg"] = "Schiff repariert"
 
 
@@ -90,20 +120,50 @@ def interact(s):
     cap = s["cap"]
     if cap is None:
         a = math.atan2(s["y"] - i["y"], s["x"] - i["x"])
-        s["cap"] = {"x": i["x"] + math.cos(a) * (i["r"] - 15), "y": i["y"] + math.sin(a) * (i["r"] - 15)}
+        s["cap"] = {"x": i["x"] + math.cos(a) * (i["r"] - 15), "y": i["y"] + math.sin(a) * (i["r"] - 15), "d": a + math.pi}
         s["v"] = 0
         return
     for b in i["boxes"]:
         if math.hypot(cap["x"] - b[0], cap["y"] - b[1]) < 40:
             i["boxes"].remove(b)
-            give_loot(s)
+            give_loot(s, b[2])
             return
     if dist(cap, s) < 80:
         s["cap"] = None
 
 
+def enemies(s):
+    return [o for o in G["ships"] if o is not s and o["team"] != s["team"]]
+
+
+def kill(s):
+    G["ships"].remove(s)
+    G["loot"].append([s["x"], s["y"]])
+
+
+def swing(s, tx, ty):
+    """Schwerthieb an Land: trifft Gegner, die auch an Land sind."""
+    c = s["cap"]
+    if s["scd"] > 0:
+        return
+    s["scd"], s["sw"] = .5, .25
+    c["d"] = math.atan2(ty - c["y"], tx - c["x"])
+    for o in enemies(s):
+        t = o["cap"]
+        if not t or o.get("god") or math.hypot(t["x"] - c["x"], t["y"] - c["y"]) > 60:
+            continue
+        a = math.atan2(t["y"] - c["y"], t["x"] - c["x"])
+        if abs((a - c["d"] + math.pi) % (2 * math.pi) - math.pi) > 1.6:
+            continue
+        o["php"] -= 20
+        o["msg"] = f"{s['name']} trifft dich mit dem Schwert!"
+        if o["php"] <= 0:
+            kill(o)
+            s["msg"] = f"{o['name']} besiegt!"
+
+
 def steer(s, dt):
-    others = [o for o in G["ships"] if o is not s]
+    others = enemies(s)
     t = min(others, key=lambda o: dist(s, o), default=None)
     d = dist(s, t) if t else 9999
     if d < 600:
@@ -112,6 +172,11 @@ def steer(s, dt):
         if dist(s, s["goal"]) < 150:
             s["goal"] = point()
         goal = s["goal"]
+    if dist(s, {"x": C, "y": C}) > G["zone"] - 100:
+        goal = {"x": C, "y": C}
+    mate = next((o for o in G["ships"] if o is not s and o["team"] == s["team"] and o["pid"]), None)
+    if mate and d >= 600 and dist(s, mate) > 250:
+        goal = mate
     if dist(s, {"x": C, "y": C}) > G["zone"] - 100:
         goal = {"x": C, "y": C}
     want = math.atan2(goal["y"] - s["y"], goal["x"] - s["x"])
@@ -129,8 +194,7 @@ def hurt(s, amount):
     if s in G["ships"] and not s.get("god"):
         s["hp"] -= amount
         if s["hp"] <= 0:
-            G["ships"].remove(s)
-            G["loot"].append([s["x"], s["y"]])
+            kill(s)
 
 
 def step(dt):
@@ -151,9 +215,13 @@ def step(dt):
         return
     G["time"] += dt
     if G["time"] > 30:
-        G["zone"] = max(300, G["zone"] - 12 * dt)
+        G["zone"] = max(300, G["zone"] - 24 * dt)
     for s in list(G["ships"]):
         s["cd"] -= dt
+        s["scd"] -= dt
+        s["sw"] = max(0, s["sw"] - dt)
+        if not s["cap"]:
+            s["php"] = min(100, s["php"] + 5 * dt)
         if s["pid"] is None:
             steer(s, dt)
         else:
@@ -181,12 +249,12 @@ def step(dt):
                 s["x"] = i["x"] + (s["x"] - i["x"]) / d * (i["r"] + 25)
                 s["y"] = i["y"] + (s["y"] - i["y"]) / d * (i["r"] + 25)
         if math.hypot(s["x"] - C, s["y"] - C) > G["zone"]:
-            hurt(s, 4 * dt)
+            hurt(s, 12 * dt)
     for b in list(G["shots"]):
         b["age"] += dt
         b["life"] -= dt
         if b["k"] == "rocket":
-            targets = [s for s in G["ships"] if s is not b["o"] and dist(b, s) < 450]
+            targets = [s for s in enemies(b["o"]) if dist(b, s) < 450]
             if targets:
                 t = min(targets, key=lambda s: dist(b, s))
                 diff = (math.atan2(t["y"] - b["y"], t["x"] - b["x"]) - b["a"] + math.pi) % (2 * math.pi) - math.pi
@@ -194,6 +262,8 @@ def step(dt):
         b["x"] += math.cos(b["a"]) * b["v"] * dt
         b["y"] += math.sin(b["a"]) * b["v"] * dt
         for s in G["ships"]:
+            if s is not b["o"] and s["team"] == b["o"]["team"]:
+                continue            # kein Friendly Fire
             if b["k"] == "bomb":
                 hit = b["age"] > (3 if s is b["o"] else 1) and dist(b, s) < 55
             else:
@@ -211,9 +281,10 @@ def step(dt):
                 give_loot(s)
                 break
     alive = [s for s in G["ships"] if s["pid"]]
-    if len(G["ships"]) <= 1 or not alive:
+    one_team = len({s["team"] for s in G["ships"]}) <= 1
+    if one_team or not alive:
         G["over"] = now
-        G["winner"] = G["ships"][0]["name"] if len(G["ships"]) == 1 else "die Bots"
+        G["winner"] = " & ".join(s["name"] for s in G["ships"]) if one_team and G["ships"] else "die Bots"
 
 
 def use(r):
@@ -228,8 +299,19 @@ def give_ship(pid):
     old = next((s for s in G["ships"] if s.get("old") == pid), None)   # nach Verbindungsabbruch
     if old:
         old.update(pid=pid, name=humans[pid]["name"], old=None)
+        humans[pid]["t"] = old["team"]
     elif pid not in G["had"]:                                          # Versenkte bleiben draussen
-        G["ships"].append(new_ship(pid, humans[pid]["name"]))
+        h, mate = humans[pid], None
+        if G["duo"]:                # Partner mit gleicher Teamnummer, der noch allein ist
+            for s in G["ships"]:
+                if s["pid"] in humans and humans[s["pid"]]["pick"] == h["pick"] and \
+                        sum(bool(o["pid"]) for o in G["ships"] if o["team"] == s["team"]) == 1:
+                    mate = s
+                    G["ships"] = [o for o in G["ships"] if o["pid"] or o["team"] != s["team"]]
+                    break
+        s = new_ship(pid, h["name"], mate, mate and mate["team"])
+        h["t"] = s["team"]
+        G["ships"].append(s)
     G["had"].add(pid)
 
 
@@ -237,7 +319,7 @@ def create_room(name, private):
     rid = "%06x" % random.getrandbits(24)
     ROOMS[rid] = {"id": rid, "name": str(name)[:20] or "Piratenlobby", "private": bool(private),
                   "code": "".join(random.choices("ABCDEFGHJKMNPQRSTUVWXYZ23456789", k=5)),
-                  "G": {"bots": 5, "running": False, "islands": []}, "humans": {},
+                  "G": {"bots": 5, "duo": False, "running": False, "islands": []}, "humans": {},
                   "allowed": set(), "banned": set(), "denied": {}, "host_seen": time.time()}
     return rid
 
@@ -261,8 +343,10 @@ def command(r, pid, cmd, arg):
             G["ships"] = [s for s in G["ships"] if s["pid"] != arg]
     elif cmd == "bots":
         G["bots"] = max(0, min(10, G["bots"] + int(arg)))
+    elif cmd == "duo" and not G["running"]:
+        G["duo"] = not G["duo"]
     elif cmd == "start" and not G["running"]:
-        if G["bots"] + sum(p["ok"] for p in humans.values()) >= 2:
+        if G["duo"] or G["bots"] + sum(p["ok"] for p in humans.values()) >= 2:
             new_round()
             G["had"] = {s["pid"] for s in G["ships"] if s["pid"]}
             G["running"] = True
@@ -274,8 +358,8 @@ def command(r, pid, cmd, arg):
         elif arg in ("cannon", "sail", "hull") and me[arg] < 4:
             me[arg] += 1
             if arg == "hull":
-                me["max"] += 35
-                me["hp"] += 35
+                me["max"] += 105
+                me["hp"] += 105
         elif arg == "heal":
             me["hp"] = me["max"]
         elif arg == "god":
@@ -323,7 +407,9 @@ def api(data):
     if pid not in humans:
         if len(humans) >= 12 and not is_host:
             return menu(False, "Lobby ist voll.", True)
-        humans[pid] = {"name": str(data.get("name") or "Pirat")[:12], "dev": dev, "keys": {},
+        used = [p["pick"] for p in humans.values()]
+        pick = next((n for n in (1, 2, 3, 4) if used.count(n) < 2), 1)
+        humans[pid] = {"pick": pick, "name": str(data.get("name") or "Pirat")[:12], "dev": dev, "keys": {},
                        "ok": is_host or pid in r["allowed"]}
     h = humans[pid]
     h["keys"], h["seen"], h["host"] = data.get("keys", {}), time.time(), is_host
@@ -336,11 +422,13 @@ def api(data):
                 return menu(True, "Lobby geschlossen.", True)
             if act[0] == "host":
                 command(r, pid, act[1], act[2])
+    if not G["running"] and any(a[0] == "team" for a in actions):
+        h["pick"] = h["pick"] % 4 + 1
     if h["ok"]:
         give_ship(pid)
     info = {"room": r["id"], "title": r["name"], "code": r["code"] if is_host else "",
-            "host": is_host, "ok": h["ok"], "bots": G["bots"],
-            "players": [{"name": p["name"], "ok": p["ok"], "boss": p.get("host", False),
+            "host": is_host, "ok": h["ok"], "bots": G["bots"], "duo": G["duo"],
+            "players": [{"name": p["name"], "ok": p["ok"], "boss": p.get("host", False), "team": p["pick"], "me": i == pid,
                          "id": i if is_host else ""}
                         for i, p in humans.items() if p["ok"] or is_host]}
     if not (G["running"] and h["ok"]):
@@ -348,22 +436,26 @@ def api(data):
     me = next((s for s in G["ships"] if s["pid"] == pid), None)
     if me and not G["over"]:
         for act in actions:
+            if me not in G["ships"]:
+                break
             if act[0] == "e":
                 interact(me)
             elif me["cap"]:
-                continue
+                if act[0] == "ball":
+                    swing(me, float(act[1]), float(act[2]))
             elif act[0] == "ball":
                 fire(me, "ball", float(act[1]), float(act[2]))
             elif act[0] == "bomb":
                 fire(me, "bomb", 0, 0)
             elif act[0] == "rocket":
-                others = [o for o in G["ships"] if o is not me]
+                others = enemies(me)
                 if others:
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
-    keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap")
+    keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap", "php", "sw")
     return {"info": info, "t": time.monotonic() * 1000,
-            "ships": [dict({k: s[k] for k in keys}, me=s is me, bot=not s["pid"]) for s in G["ships"]],
+            "ships": [dict({k: s[k] for k in keys}, me=s is me, bot=not s["pid"],
+                           mate=G["duo"] and s is not me and s["team"] == h.get("t")) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
             "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
             "islands": G["islands"], "loot": G["loot"], "zone": G["zone"],
