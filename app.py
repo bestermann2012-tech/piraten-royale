@@ -7,6 +7,7 @@ LOOT = ["balls", "balls", "rockets", "bombs", "cannon", "sail", "hull", "repair"
 C = WORLD / 2
 G, humans, ROOMS = {}, {}, {}     # G/humans zeigen immer auf die gerade bearbeitete Lobby
 HOST_KEY = os.environ.get("HOST_KEY", "")   # auf Render setzen, nie in den Code schreiben
+BOTNAMES = ["Anne", "Jack", "Mary", "Barbossa", "Flint", "Silver", "Kidd", "Bonny", "Drake", "Morgan", "Teach", "Roberts"]
 IDS = itertools.count()
 
 
@@ -18,7 +19,7 @@ def point():
     return {"x": random.uniform(200, WORLD - 200), "y": random.uniform(200, WORLD - 200)}
 
 
-def new_ship(pid=None, name="Bot", near=None, team=None):
+def new_ship(pid=None, name=None, near=None, team=None):
     while True:
         p = point()
         if near:        # Partner startet daneben
@@ -26,6 +27,7 @@ def new_ship(pid=None, name="Bot", near=None, team=None):
         if all(dist(p, i) > i["r"] + 60 for i in G["islands"]):
             break
     sid = next(IDS)
+    name = name or "Bot " + BOTNAMES[sid % len(BOTNAMES)]
     return dict(p, id=sid, team=sid if team is None else team, php=100, scd=0, sw=0, pid=pid, name=name, a=random.uniform(0, 6.28), v=0, hp=300, max=300,
                 cannon=1, sail=1, hull=1, balls=40, rockets=2, bombs=2, cd=0,
                 cap=None, goal=point(), msg="Such dir eine Insel und loote!")
@@ -39,7 +41,7 @@ def new_round():
             i["boxes"] = [[i["x"] + random.uniform(-.5, .5) * i["r"],
                            i["y"] + random.uniform(-.5, .5) * i["r"], random.choice(LOOT)] for _ in range(3)]
             islands.append(i)
-    G.update(islands=islands, shots=[], loot=[], zone=WORLD * .75, time=0, over=0, winner="")
+    G.update(islands=islands, shots=[], loot=[], zone=WORLD * .75, time=0, over=0, winner="", tn={})
     players = [(pid, h) for pid, h in humans.items() if h["ok"]]
     ships = G["ships"] = []
     if not G["duo"]:
@@ -64,8 +66,9 @@ def new_round():
             h["t"] = first["team"]
     if len(teams) == 1:
         bots = max(bots, 2)         # es braucht Gegner
+    bots = max(0, bots) + max(0, bots) % 2      # immer volle 2er-Teams
     mate = None
-    for _ in range(max(0, bots)):
+    for _ in range(bots):
         s = new_ship(near=mate, team=mate and mate["team"])
         ships.append(s)
         mate = None if mate else s
@@ -162,32 +165,107 @@ def swing(s, tx, ty):
             s["msg"] = f"{o['name']} besiegt!"
 
 
-def steer(s, dt):
-    others = enemies(s)
-    t = min(others, key=lambda o: dist(s, o), default=None)
-    d = dist(s, t) if t else 9999
-    if d < 600:
-        goal = t
-    else:
-        if dist(s, s["goal"]) < 150:
-            s["goal"] = point()
-        goal = s["goal"]
-    if dist(s, {"x": C, "y": C}) > G["zone"] - 100:
-        goal = {"x": C, "y": C}
-    mate = next((o for o in G["ships"] if o is not s and o["team"] == s["team"] and o["pid"]), None)
-    if mate and d >= 600 and dist(s, mate) > 250:
-        goal = mate
-    if dist(s, {"x": C, "y": C}) > G["zone"] - 100:
-        goal = {"x": C, "y": C}
+def toward(s, goal, dt):
+    """Lenkt wie ein Spieler: liefert Ruder (-1..1) und Gas."""
     want = math.atan2(goal["y"] - s["y"], goal["x"] - s["x"])
-    if d < 230:
-        want += 1.57
+    ahead = {"x": s["x"] + math.cos(want) * 130, "y": s["y"] + math.sin(want) * 130}
+    for i in G["islands"]:      # um Inseln herumfahren
+        if dist(ahead, i) < i["r"] + 35 and dist(goal, i) > i["r"] + 60:
+            side = math.atan2(i["y"] - s["y"], i["x"] - s["x"])
+            left = math.sin(want - side) >= 0
+            want = side + (1.45 if left else -1.45)
+            break
     diff = (want - s["a"] + math.pi) % (2 * math.pi) - math.pi
-    s["a"] += max(-1.4 * dt, min(1.4 * dt, diff))
-    s["v"] = 95
-    if d < 450 and random.random() < dt:
-        fire(s, "ball", t["x"] + random.uniform(-60, 60), t["y"] + random.uniform(-60, 60))
-    s["balls"] = max(s["balls"], 10)
+    return max(-1, min(1, diff / (1.8 * dt))), 1
+
+
+def walk(c, goal):
+    dx, dy = goal["x"] - c["x"], goal["y"] - c["y"]
+    m = max(abs(dx), abs(dy), 1)
+    return dx / m, -dy / m
+
+
+def aim(s, t, speed):
+    """Zielt leicht voraus, mit etwas Streuung wie ein Mensch."""
+    lead = dist(s, t) / speed
+    v = 0 if t["cap"] else t["v"]
+    return (t["x"] + math.cos(t["a"]) * v * lead + random.uniform(-22, 22),
+            t["y"] + math.sin(t["a"]) * v * lead + random.uniform(-22, 22))
+
+
+def think(s, dt):
+    """Bot-KI: kaempfen, looten, an Land gehen, beim Partner bleiben."""
+    foes = enemies(s)
+    t = min(foes, key=lambda o: dist(s, o), default=None)
+    d = dist(s, t) if t else 9999
+    mate = next((o for o in G["ships"] if o is not s and o["team"] == s["team"]), None)
+    centre = {"x": C, "y": C}
+    c = s["cap"]
+    if c:
+        here = min(G["islands"], key=lambda i: dist(c, i))
+        pirates = [o["cap"] | {"o": o} for o in foes if o["cap"] and dist(o["cap"], here) <= here["r"]]
+        if pirates:
+            p = min(pirates, key=lambda p: dist(c, p))
+            if dist(c, p) < 55:
+                if random.random() < 9 * dt:    # Reaktionszeit
+                    swing(s, p["x"], p["y"])
+                return (0, 0) if dist(c, p) < 40 else walk(c, p)
+            return walk(c, p)
+        danger = any(not o["cap"] and dist(s, o) < 420 for o in foes) or dist(s, centre) > G["zone"] - 80
+        if here["boxes"] and not danger:
+            b = min(here["boxes"], key=lambda b: math.hypot(c["x"] - b[0], c["y"] - b[1]))
+            if math.hypot(c["x"] - b[0], c["y"] - b[1]) < 30:
+                interact(s)
+                return 0, 0
+            return walk(c, {"x": b[0], "y": b[1]})
+        if dist(c, s) < 70:
+            interact(s)
+            return 0, 0
+        return walk(c, s)
+
+    if t:                                       # Waffen, gleiche Regeln wie Spieler
+        if d < 540 and s["cd"] <= 0 and random.random() < 7 * dt:
+            if s["rockets"] > 0 and (s["balls"] == 0 or random.random() < .2):
+                fire(s, "rocket", t["x"], t["y"])
+            else:
+                fire(s, "ball", *aim(s, t, 520))
+        behind = math.cos(math.atan2(t["y"] - s["y"], t["x"] - s["x"]) - s["a"]) < -.5
+        if d < 220 and behind and random.random() < 2 * dt:
+            fire(s, "bomb", 0, 0)
+
+    if dist(s, centre) > G["zone"] - 150:
+        return toward(s, centre, dt)
+    armed = s["balls"] + s["rockets"] > 0
+    if d < 520 and armed and not t["cap"]:
+        a = math.atan2(s["y"] - t["y"], s["x"] - t["x"])
+        if s["hp"] < s["max"] * .3 and t["hp"] > s["hp"]:     # fliehen
+            return toward(s, {"x": s["x"] + math.cos(a) * 300, "y": s["y"] + math.sin(a) * 300}, dt)
+        a += .7 if s["id"] % 2 else -.7                      # umkreisen
+        return toward(s, {"x": t["x"] + math.cos(a) * 260, "y": t["y"] + math.sin(a) * 260}, dt)
+    if t and d < 500 and t["cap"] and (s["id"] % 2 == 0 or not armed):   # Landgang zum Angriff
+        isle = min(G["islands"], key=lambda i: dist(t["cap"], i))
+    else:
+        isle = None
+        lead = mate if mate and (mate["pid"] or mate["id"] < s["id"]) else None
+        side = lead and lead["cap"] and min(G["islands"], key=lambda i: dist(lead["cap"], i))
+        if side and (side["boxes"] or any(o["cap"] and dist(o["cap"], side) <= side["r"] for o in foes)):
+            isle = side                         # dem Partner an Land helfen
+        elif lead and dist(s, lead) > 300:
+            return toward(s, lead, dt)
+        wreck = min(G["loot"], key=lambda l: math.hypot(s["x"] - l[0], s["y"] - l[1]), default=None)
+        if not isle and wreck and math.hypot(s["x"] - wreck[0], s["y"] - wreck[1]) < 500:
+            return toward(s, {"x": wreck[0], "y": wreck[1]}, dt)
+        if not isle:
+            full = [i for i in G["islands"] if i["boxes"] and dist(i, centre) < G["zone"] - i["r"]]
+            isle = min(full, key=lambda i: dist(lead or s, i), default=None)
+    if isle:
+        if dist(s, isle) < isle["r"] + 60:
+            interact(s)
+            return 0, 0
+        return toward(s, isle, dt)
+    if t:                                       # nichts mehr zu looten: jagen
+        return toward(s, t, dt)
+    return toward(s, centre, dt)
 
 
 def hurt(s, amount):
@@ -217,30 +295,32 @@ def step(dt):
     if G["time"] > 30:
         G["zone"] = max(300, G["zone"] - 24 * dt)
     for s in list(G["ships"]):
+        if s not in G["ships"]:
+            continue                # gerade erst besiegt
         s["cd"] -= dt
         s["scd"] -= dt
         s["sw"] = max(0, s["sw"] - dt)
         if not s["cap"]:
             s["php"] = min(100, s["php"] + 5 * dt)
         if s["pid"] is None:
-            steer(s, dt)
+            turn, fwd = think(s, dt)
         else:
             k = humans[s["pid"]]["keys"]
             turn = k.get("d", 0) - k.get("a", 0)
             fwd = k.get("w", 0) - k.get("s", 0)
-            if s["cap"]:
-                s["v"] = 0
-                c = s["cap"]
-                c["x"] += turn * 140 * dt
-                c["y"] -= fwd * 140 * dt
-                i = min(G["islands"], key=lambda i: dist(c, i))
-                d = dist(c, i)
-                if d > i["r"] - 8:
-                    c["x"] = i["x"] + (c["x"] - i["x"]) / d * (i["r"] - 8)
-                    c["y"] = i["y"] + (c["y"] - i["y"]) / d * (i["r"] - 8)
-            else:
-                s["a"] += turn * 1.8 * dt
-                s["v"] = max(-50, min(130 + 30 * s["sail"], s["v"] + fwd * 120 * dt)) * (1 - .3 * dt)
+        if s["cap"]:
+            s["v"] = 0
+            c = s["cap"]
+            c["x"] += turn * 140 * dt
+            c["y"] -= fwd * 140 * dt
+            i = min(G["islands"], key=lambda i: dist(c, i))
+            d = dist(c, i)
+            if d > i["r"] - 8:
+                c["x"] = i["x"] + (c["x"] - i["x"]) / d * (i["r"] - 8)
+                c["y"] = i["y"] + (c["y"] - i["y"]) / d * (i["r"] - 8)
+        else:
+            s["a"] += turn * 1.8 * dt
+            s["v"] = max(-50, min(130 + 30 * s["sail"], s["v"] + fwd * 120 * dt)) * (1 - .3 * dt)
         s["x"] = max(30, min(WORLD - 30, s["x"] + math.cos(s["a"]) * s["v"] * dt))
         s["y"] = max(30, min(WORLD - 30, s["y"] + math.sin(s["a"]) * s["v"] * dt))
         for i in G["islands"]:
@@ -312,6 +392,8 @@ def give_ship(pid):
         s = new_ship(pid, h["name"], mate, mate and mate["team"])
         h["t"] = s["team"]
         G["ships"].append(s)
+        if G["duo"] and not mate:
+            G["ships"].append(new_ship(near=s, team=s["team"]))
     G["had"].add(pid)
 
 
@@ -452,10 +534,13 @@ def api(data):
                 if others:
                     t = min(others, key=lambda o: dist(me, o))
                     fire(me, "rocket", t["x"], t["y"])
+    if G["duo"]:
+        for s in G["ships"]:
+            s["tn"] = G["tn"].setdefault(s["team"], len(G["tn"]) + 1)
     keys = ("id", "x", "y", "a", "v", "hp", "max", "name", "cap", "php", "sw")
     return {"info": info, "t": time.monotonic() * 1000,
             "ships": [dict({k: s[k] for k in keys}, me=s is me, bot=not s["pid"],
-                           mate=G["duo"] and s is not me and s["team"] == h.get("t")) for s in G["ships"]],
+                           tn=G["duo"] and s["tn"], mate=G["duo"] and s is not me and s["team"] == h.get("t")) for s in G["ships"]],
             "me": me and {k: me[k] for k in ("balls", "rockets", "bombs", "cannon", "sail", "hull", "msg")},
             "shots": [[b["id"], b["k"], b["x"], b["y"]] for b in G["shots"]],
             "islands": G["islands"], "loot": G["loot"], "zone": G["zone"],

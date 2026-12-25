@@ -63,13 +63,13 @@ function players(box,i){for(const q of i.players){const row=el("div","",box,null
   el("button",q.ok?"Kicken":"✖",b,()=>cmd("host",q.ok?"kick":"reject",q.id),"red")}}}
 function bots(box,i){const row=el("div","",box,null,"row");el("span","🤖 Bots: "+i.bots,row);const b=el("span","",row);
  el("button","−",b,()=>cmd("host","bots",-1));el("button","+",b,()=>cmd("host","bots",1))}
-function showWait(i){view("wait");if(!changed(i))return;$("title").textContent=i.title;
+function showWait(i){view("wait");if(!changed(["wait",i]))return;$("title").textContent=i.title;
  $("sub").textContent=!i.ok?"Anfrage gesendet. Warte auf den Host...":i.host?"Code für Freunde: "+i.code:"Du bist drin! Warte auf den Start.";
  if(i.duo)$("sub").textContent+=" · DUO: gleiche Teamnummer = Partner";
  $("players").replaceChildren();players($("players"),i);const c=$("ctl");c.replaceChildren();if(!i.host)return;
  bots(c,i);el("button",i.duo?"Modus: DUO":"Modus: Solo",c,()=>cmd("host","duo",0),"big");el("button","Runde starten",c,()=>cmd("host","start",0),"big");el("button","Lobby schließen",c,()=>cmd("close"),"red")}
 function showGame(i){view(null);$("gear").hidden=!i.host;const p=$("panel");p.hidden=!(i.host&&open);
- if(!changed(i)||!i.host)return;p.replaceChildren();el("h2","Host-Menü",p);players(p,i);bots(p,i);
+ if(!changed(["game",i])||!i.host)return;p.replaceChildren();el("h2","Host-Menü",p);players(p,i);bots(p,i);
  for(const[k,t]of[["balls","+100 Kugeln"],["rockets","+10 Raketen"],["bombs","+10 Bomben"],["cannon","Kanonen +1"],
   ["sail","Segel +1"],["hull","Rumpf +1"],["heal","Reparieren"],["god","Unverwundbar"]])el("button",t,p,()=>cmd("host","give",k));
  el("button","Runde beenden",p,()=>cmd("host","stop",0),"red")}
@@ -153,7 +153,7 @@ function draw(){requestAnimationFrame(draw);const now=performance.now(),dt=Math.
   if(k==="rocket"){circle(x,y,13,"#ff8a2a66");circle(x,y,7,"#ffdd66")}else if(k==="bomb"){circle(x,y,12,"#161616");circle(x,y-12,3+Math.sin(t*12),"#ff5533")}else circle(x,y,6,"#161616")}
  for(const s of S.ships){const x=s.x-cam.x,y=s.y-cam.y;ship(s,t);
   box(x-32,y-42,64,8,"#0008",null);box(x-31,y-41,62*Math.max(0,s.hp/s.max),6,s.me?"#3ddc6a":s.mate?"#4db8ff":"#ff5a48",null);
-  text(s.name,x,y-48,14,s.me?"#8dffad":s.mate?"#8fd4ff":"#fff","center");
+  text((s.tn?"["+s.tn+"] ":"")+s.name,x,y-48,14,s.me?"#8dffad":s.mate?"#8fd4ff":"#fff","center");
   if(s.cap){const cx=s.cap.x-cam.x,cy=s.cap.y-cam.y;circle(cx,cy+4,12,"#0004");circle(cx,cy,10,"#c23a2b");circle(cx,cy-9,7,"#f0c8a0");box(cx-11,cy-19,22,6,"#161616",null);
    g.save();g.translate(cx,cy);g.rotate(s.cap.d+(s.sw>0?(s.sw/.25-.5)*-2.4:.7));
    g.fillStyle="#7a4f22";g.fillRect(8,-2,9,4);g.fillStyle="#ffd36b";g.fillRect(16,-7,4,14);poly([[20,-3],[42,-2],[48,0],[42,2],[20,3]],"#e8eef5");g.restore();
